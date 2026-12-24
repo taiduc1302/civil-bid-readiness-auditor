@@ -252,11 +252,14 @@ class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "same reference file say two things"):
                     verify_review_delta_export(self.rewritten(mutate))
 
-        def an_earlier_version_read_no_unit(comparison):  # it did not accept spaces around the column name
-            self.use_one_reference_file(comparison)
-            self.set_reference_check(comparison, "M-1", before={**listed, "reference_unit": ""})
+        # Earlier versions did not accept spaces around the column name, and lost an apostrophe before a formula sign.
+        for earlier_unit, unit in (("", "EA"), ("-", "'-")):
+            def an_earlier_version_read_another_unit(comparison):
+                self.use_one_reference_file(comparison)
+                self.set_reference_check(comparison, "M-1", before={**listed, "reference_unit": earlier_unit}, after={"reference_unit": unit})
 
-        self.assertTrue(verify_review_delta_export(self.rewritten(an_earlier_version_read_no_unit))["valid"])
+            with self.subTest(unit=unit):
+                self.assertTrue(verify_review_delta_export(self.rewritten(an_earlier_version_read_another_unit))["valid"])
 
     def test_one_reference_file_has_one_size_in_both_roles(self):
         def use_the_file_for_activities_too(size_change):

@@ -496,11 +496,11 @@ def _validate_reference_files(result: dict[str, Any]) -> None:
             role = check["reference_type"]
             # Without metadata the file is unknown, and only checks of one side can be compared.
             code = (role, files.get((role, side), side), normalize_name(check["code"]))
-            for field in ("reference_code", "reference_unit"):
-                # Earlier versions read a unit column with spaces around its name as blank.
-                if field == "reference_unit" and not check[field]:
-                    continue
-                if said.setdefault((*code, field), check[field]) != check[field]:
+            # Earlier versions read a unit column with spaces around its name as blank, and
+            # lost an apostrophe before a formula sign.
+            unit = check["reference_unit"].lstrip("'")
+            for field, answer in (("code", check["reference_code"]), ("unit", unit)):
+                if (answer or field == "code") and said.setdefault((*code, field), answer) != answer:
                     raise ValueError(
                         f"Review Delta comparison lets the same reference file say two things about code {check['code']!r}."
                     )
