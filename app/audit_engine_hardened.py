@@ -97,7 +97,9 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
         headers = [header for header in list(rows[0]) if not header.startswith("__")] if rows else []
         detected = column_map(headers)
         supplied = (mappings or {}).get(sheet, {})
-        map_for_sheet = {**detected, **{field: column for field, column in supplied.items() if column}}
+        # An explicit blank means "not mapped" and must win over detection; only
+        # fields that the caller left out altogether fall back to it.
+        map_for_sheet = {field: column for field, column in {**detected, **supplied}.items() if column}
         missing = [field for field in REQUIRED_FIELDS if not map_for_sheet.get(field)]
         if missing:
             missing_mappings.append(f"{sheet}: {', '.join(missing)}")

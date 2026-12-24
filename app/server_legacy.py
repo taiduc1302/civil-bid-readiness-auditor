@@ -231,20 +231,21 @@ class Handler(BaseHTTPRequestHandler):
                         raise InputError("This temporary audit session expired. Upload the file again.")
                     selected: dict[str, list[dict[str, str]]] = {}
                     mappings: dict[str, dict[str, str]] = {}
+                    choices: dict[str, dict[str, str]] = {}
                     for sheet, rows in session["sheets"].items():
                         encoded = quote(sheet, safe="")
-                        mappings[sheet] = {}
-                        for field in (*REQUIRED_FIELDS, *OPTIONAL_FIELDS):
-                            value = form.get(f"map__{encoded}__{field}", [""])[0]
-                            if value:
-                                mappings[sheet][field] = value
+                        # A submitted blank is the reviewer's "not mapped" choice and is
+                        # passed to the audit; the session keeps mapped fields only.
+                        submitted = {field: form.get(f"map__{encoded}__{field}") for field in (*REQUIRED_FIELDS, *OPTIONAL_FIELDS)}
+                        choices[sheet] = {field: values[0] for field, values in submitted.items() if values}
+                        mappings[sheet] = {field: value for field, value in choices[sheet].items() if value}
                         if form.get(f"include__{encoded}", [""])[0] == "1":
                             selected[sheet] = rows
                     if not selected:
                         selected = {sheet: rows for sheet, rows in session["sheets"].items() if all(mappings.get(sheet, {}).get(field) for field in REQUIRED_FIELDS)}
                     if not selected:
                         raise InputError("Select at least one sheet with all required mappings.")
-                    session["result"] = audit(selected, mappings)
+                    session["result"] = audit(selected, choices)
                     session["audit_sheets"] = selected
                     session["mappings"] = mappings
                     session["dispositions"] = default_dispositions(session["result"])

@@ -70,6 +70,31 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(second_status, 200)
         self.assertIn(b"Sheet: synthetic_civil_estimate", second_body)
 
+    def test_blank_choice_on_the_mapping_page_switches_an_optional_column_off(self):
+        def run(amount_choice):
+            _, _, page = self.request("POST", "/sample", b"", {"Content-Length": "0"})
+            page = page.decode()
+            fields = {"token": re.search(r"name='token' value='([^']+)'", page).group(1), "include__synthetic_civil_estimate": "1"}
+            # Submit every select exactly as a browser does, blank choices included.
+            for name, options in re.findall(r"<select name='(map__[^']+)'>(.*?)</select>", page, re.S):
+                selected = re.search(r"<option value='([^']*)' selected>", options)
+                fields[name] = selected.group(1) if selected else ""
+            self.assertEqual(fields["map__synthetic_civil_estimate__amount"], "Amount")
+            if amount_choice is not None:
+                fields["map__synthetic_civil_estimate__amount"] = amount_choice
+            encoded = urlencode(fields).encode()
+            status, _, _ = self.request("POST", "/audit", encoded, {"Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(encoded))})
+            self.assertEqual(status, 200)
+            session = SESSIONS[fields["token"]]
+            return {item["rule_id"] for item in session["result"]["findings"]}, session["mappings"]["synthetic_civil_estimate"]
+
+        rules, mapping = run(None)
+        self.assertIn("R011", rules)
+        self.assertEqual(mapping["amount"], "Amount")
+        rules, mapping = run("")
+        self.assertNotIn("R011", rules)
+        self.assertNotIn("amount", mapping)
+
     def test_malformed_multipart_returns_safe_error(self):
         payload = b"not a multipart payload"
         status, _, body = self.request("POST", "/prepare", payload, {"Content-Type": "text/plain", "Content-Length": str(len(payload))})

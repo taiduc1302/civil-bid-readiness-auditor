@@ -166,6 +166,13 @@ class AuditEngineTests(unittest.TestCase):
         self.assertIn("does not validate", summary)
         self.assertIn("synthetic.csv", summary)
 
+    def test_explicit_blank_mapping_is_not_replaced_by_detection(self):
+        rows = {"Rows": [{"Description": "Pipe", "Quantity": "2", "Unit": "EA", "Rate": "10", "Amount": "999"}]}
+        self.assertIn("R011", {item["rule_id"] for item in audit(rows)["findings"]})
+        self.assertNotIn("R011", {item["rule_id"] for item in audit(rows, {"Rows": {"amount": ""}})["findings"]})
+        with self.assertRaisesRegex(InputError, "rate"):
+            audit(rows, {"Rows": {"rate": ""}})
+
 
 if __name__ == "__main__":
     unittest.main()
