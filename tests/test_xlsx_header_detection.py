@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import re
 import sys
 import unittest
 import zipfile
@@ -94,6 +95,21 @@ class XlsxHeaderDetectionTests(unittest.TestCase):
         self.assertEqual(result["rows_reviewed"], 1)
         self.assertEqual(result["score"], 100)
         self.assertEqual(sheets["Estimate"][0]["__source_row"], "4")
+
+    def test_header_scan_stops_at_worksheet_row_20_even_when_blank_rows_are_omitted(self):
+        # Blank rows are written as empty <row> elements here; drop them the way Excel does.
+        rows = [["Custom Scope", "Custom Qty", "Measure", "Custom Rate"], ["Pipe", "10", "M", "100"]]
+        rows += [[] for _ in range(28)]
+        rows += [["Description", "Quantity", "Unit", "Rate"], ["Later section", "1", "EA", "5"]]
+        source = zipfile.ZipFile(io.BytesIO(xlsx_bytes(rows)))
+        out = io.BytesIO()
+        with source, zipfile.ZipFile(out, "w") as book:
+            for name in source.namelist():
+                text = source.read(name).decode("utf-8")
+                book.writestr(name, re.sub(r"<row r='\d+'></row>", "", text))
+        sheet = parse_upload("estimate.xlsx", out.getvalue())["Estimate"]
+        self.assertEqual(sheet[0]["Custom Scope"], "Pipe")
+        self.assertEqual(sheet[0]["__source_row"], "2")
 
     def test_first_row_fallback_is_retained_when_alias_confidence_is_low(self):
         data = xlsx_bytes([

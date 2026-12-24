@@ -173,7 +173,10 @@ def column_map(headers: list[str]) -> dict[str, str]:
 def _detect_header_index(sparse_rows: list[tuple[int, list[str]]]) -> int:
     """Choose a likely table header while retaining first-row fallback for manual mapping."""
     scored: list[tuple[int, int, int, int]] = []
-    for index, (_, values) in enumerate(sparse_rows[:HEADER_SCAN_ROWS]):
+    for index, (row_number, values) in enumerate(sparse_rows):
+        # XLSX omits blank rows, so limit by worksheet row number, not by list position.
+        if row_number > HEADER_SCAN_ROWS:
+            break
         headers = [item.strip() for item in values]
         if not any(headers):
             continue

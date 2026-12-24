@@ -61,8 +61,13 @@ def map_heavybid_style_headers(headers: Iterable[str]) -> dict[str, str]:
 
 def detect_heavybid_style_export(headers: Iterable[str]) -> bool:
     """Return True only when the supported hierarchy/resource signature is clear."""
-    mapped = map_heavybid_style_headers(headers)
-    return all(field in mapped for field in DETECTION_REQUIRED_FIELDS)
+    names = [_norm(header) for header in headers]
+    for field in DETECTION_REQUIRED_FIELDS:
+        aliases = {_norm(candidate) for candidate in HEAVYBID_STYLE_FIELDS[field]}
+        # No match: signature incomplete. Several: choosing one would be a guess.
+        if sum(name in aliases for name in names) != 1:
+            return False
+    return True
 
 
 def adapter_contract() -> dict[str, object]:
