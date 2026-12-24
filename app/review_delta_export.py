@@ -11,7 +11,8 @@ from collections import Counter
 from pathlib import PurePosixPath
 from typing import Any, Iterable
 
-from audit_engine import SEVERITY_WEIGHT
+from archived_review import ARCHIVED_REVIEW_SESSION_MODE, UNSPECIFIED_SESSION_MODE
+from audit_engine import RULE_IDS, SEVERITY_WEIGHT
 from finding_review import validate_disposition
 from reference_validation import REFERENCE_STATUSES
 from review_delta import classify_finding_change, classify_metadata_change, classify_reference_change
@@ -68,10 +69,13 @@ _METADATA_SCHEMA = {
 # Fields that hold one of a few values; the review-package verifier refuses any other too.
 _KNOWN_VALUES = {
     "severity": tuple(SEVERITY_WEIGHT),
+    "rule_id": RULE_IDS,
     "status": REFERENCE_STATUSES,
     "reference_type": ("activity", "resource"),
     "authority_status": ("NOT_ESTABLISHED_BY_APP",),
 }
+_LOWEST_NUMBERS = {"id": 1, "row": 0, "size_bytes": 0}
+_TEXT_FORMS = {"sha256": r"[0-9a-f]{64}", "source_row": r"[0-9]+"}
 _FINDING_ANCHOR_FIELDS = ("sheet", "row", "rule_id", "field")
 _REFERENCE_ANCHOR_FIELDS = ("reference_type", "sheet", "source_row", "code")
 MAX_DELTA_EXPORT_BYTES = 50 * 1024 * 1024
@@ -340,8 +344,8 @@ def _validate_lineage(result: dict[str, Any]) -> None:
         ):
             if lineage[field] != expected:
                 raise ValueError(f"Review Delta comparison {side} {field} is unsupported.")
-        if not lineage["source_session_mode"]:
-            raise ValueError(f"Review Delta comparison {side} source_session_mode is required.")
+        if lineage["source_session_mode"] not in (UNSPECIFIED_SESSION_MODE, ARCHIVED_REVIEW_SESSION_MODE):
+            raise ValueError(f"Review Delta comparison {side} lineage has an unsupported source_session_mode.")
         if lineage["rows_reviewed"] < 0:
             raise ValueError(f"Review Delta comparison {side} rows_reviewed must be a nonnegative integer.")
     for flag, field in (("same_source_filename", "source_filename"), ("same_package_sha256", "package_sha256")):
@@ -358,9 +362,14 @@ def _validate_row_evidence(
         if item[side] is None:
             continue
         _require_schema(item[side], schema, f"{label} {side} evidence")
-        for field in schema.keys() & _KNOWN_VALUES.keys():
-            if item[side][field] not in _KNOWN_VALUES[field]:
-                raise ValueError(f"Review Delta comparison {label} {side} evidence has an unsupported {field}: {item[side][field]!r}")
+        for field in schema:
+            value = item[side][field]
+            if (
+                (field in _KNOWN_VALUES and value not in _KNOWN_VALUES[field])
+                or (field in _LOWEST_NUMBERS and value < _LOWEST_NUMBERS[field])
+                or (field in _TEXT_FORMS and not re.fullmatch(_TEXT_FORMS[field], value))
+            ):
+                raise ValueError(f"Review Delta comparison {label} {side} evidence has an unsupported {field}: {value!r}")
         if any(item[side][field] != value for field, value in anchor.items()):
             raise ValueError(f"Review Delta comparison {label} {side} evidence does not belong to its anchor.")
 
@@ -419,6 +428,21 @@ def _validate_change_rows(result: dict[str, Any]) -> None:
         _require_fields(item, ("change_type", "role", "fields_changed", "before", "after"), "metadata row")
         _validate_row_evidence(item, _METADATA_SCHEMA, {"role": item["role"]}, "metadata")
         require_derived(item, classify_metadata_change(item["before"], item["after"]), ("fields_changed",), "metadata")
+        before, after = item["before"], item["after"]
+        if before and after and before["sha256"] == after["sha256"] and before["size_bytes"] != after["size_bytes"]:
+            raise ValueError("Review Delta comparison gives the same reference file two sizes.")
+
+
+def _validate_same_package(result: dict[str, Any]) -> None:
+    """One package cannot differ from itself; only the name of its file may."""
+    if not result["same_package_sha256"]:
+        return
+    lineages = [{**result[side], "package_filename": ""} for side in ("earlier", "later")]
+    rows = [*result["finding_changes"], *result["reference_changes"], *result["reference_metadata_changes"]]
+    if lineages[0] != lineages[1] or any(
+        item["before"] != item["after"] or item.get("before_review") != item.get("after_review") for item in rows
+    ):
+        raise ValueError("Review Delta comparison reports a change although both sides are the same package.")
 
 
 def _validate_comparison_result(result: dict[str, Any]) -> None:
@@ -456,6 +480,7 @@ def _validate_comparison_result(result: dict[str, Any]) -> None:
         raise ValueError("Review Delta comparison reference_metadata_counts do not match metadata change rows.")
     _validate_lineage(result)
     _validate_change_rows(result)
+    _validate_same_package(result)
 
 
 def _write_member(book: zipfile.ZipFile, name: str, data: bytes) -> None:

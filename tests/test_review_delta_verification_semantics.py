@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import csv
 import io
 import json
 import sys
@@ -12,7 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
-from audit_engine import audit, parse_upload
+from audit_engine import RULE_IDS, audit, parse_upload
 from finding_review import default_dispositions
 from review_delta import compare_review_packages
 from reference_metadata import build_reference_metadata
@@ -159,6 +160,66 @@ class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
             with self.subTest(field=field):
                 with self.assertRaisesRegex(ValueError, f"unsupported {field}"):
                     verify_review_delta_export(self.rewritten(mutate))
+
+    def test_numbers_hashes_rules_and_modes_the_app_never_writes_are_refused(self):
+        def evidence(rows, field, value, sides=("before", "after")):
+            def mutate(comparison):
+                row = next(item for item in comparison[rows] if item["before"] and item["after"])
+                for side in sides:
+                    row[side][field] = value
+                if field in row.get("anchor", {}):
+                    row["anchor"][field] = value
+            return mutate
+
+        for name, mutate in {
+            "rule_id": evidence("finding_changes", "rule_id", "R999"),
+            "row": evidence("finding_changes", "row", -3),
+            "id": evidence("finding_changes", "id", 0),
+            "source_row": evidence("reference_changes", "source_row", "two"),
+            "size_bytes": evidence("reference_metadata_changes", "size_bytes", -5),
+            "sha256": evidence("reference_metadata_changes", "sha256", "APPROVED BY OWNER", ("before",)),
+            "source_session_mode": lambda comparison: comparison["later"].update(source_session_mode="OWNER_APPROVED_FINAL"),
+        }.items():
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, f"unsupported {name}"):
+                    verify_review_delta_export(self.rewritten(mutate))
+
+    def test_one_package_cannot_differ_from_itself(self):
+        def same_package(comparison):
+            comparison["later"]["package_sha256"] = comparison["earlier"]["package_sha256"]
+            comparison["same_package_sha256"] = True
+
+        def only_the_lineage_differs(comparison):
+            same_package(comparison)
+            for rows in ("finding_changes", "reference_changes", "reference_metadata_changes"):
+                comparison[rows] = [item for item in comparison[rows] if item["change_type"] == "UNCHANGED"]
+            comparison["later"]["rows_reviewed"] += 1
+
+        for mutate in (same_package, only_the_lineage_differs):
+            with self.subTest(mutate=mutate.__name__):
+                with self.assertRaisesRegex(ValueError, "same package"):
+                    verify_review_delta_export(self.rewritten(mutate))
+
+        def same_reference_file(comparison):
+            row = comparison["reference_metadata_changes"][0]
+            row["after"]["sha256"] = row["before"]["sha256"]
+            row["after"]["size_bytes"] = row["before"]["size_bytes"] + 1
+            row["fields_changed"] = ["revision", "size_bytes"]
+
+        with self.assertRaisesRegex(ValueError, "same reference file"):
+            verify_review_delta_export(self.rewritten(same_reference_file))
+
+    def test_a_package_compared_with_itself_verifies(self):
+        sample = ROOT / "samples" / "synthetic_civil_estimate.csv"
+        result = audit(parse_upload(sample.name, sample.read_bytes()))
+        package = build_review_package(
+            {"filename": sample.name, "result": result, "dispositions": default_dispositions(result), "mappings": {}})[0]
+        bundle = build_review_delta_export(compare_review_packages("a.zip", package, "copy of a.zip", package))[0]
+        self.assertTrue(verify_review_delta_export(bundle)["valid"])
+
+    def test_known_rules_are_those_of_the_catalogue(self):
+        with (ROOT / "product" / "rules_catalogue.csv").open(encoding="utf-8", newline="") as handle:
+            self.assertEqual([row["rule_id"] for row in csv.DictReader(handle)], list(RULE_IDS))
 
     def test_changed_rows_cannot_be_relabelled(self):
         def hide(kind, changed_key):

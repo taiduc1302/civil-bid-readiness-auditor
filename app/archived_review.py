@@ -20,6 +20,7 @@ from package_preview import inspect_review_package_members
 from review_package import verify_review_package
 
 ARCHIVED_REVIEW_SESSION_MODE = "archived_review_snapshot"
+UNSPECIFIED_SESSION_MODE = "legacy_package_v1_unspecified"
 MAX_CONTINUATION_ROWS = 1000
 _SEVERITY_WEIGHT = {"Critical": 20, "High": 10, "Medium": 5, "Low": 2}
 _FINDING_FIELDS = (
@@ -45,7 +46,7 @@ def _manifest(data: bytes) -> dict[str, Any]:
 def _source_session_mode(manifest: dict[str, Any]) -> str:
     context = manifest.get("session_context")
     if context is None:
-        return "legacy_package_v1_unspecified"
+        return UNSPECIFIED_SESSION_MODE
     if not isinstance(context, dict):
         raise ValueError("Archived continuation rejects an invalid source session_context.")
     mode = str(context.get("mode", "") or "")

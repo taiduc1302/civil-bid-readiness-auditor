@@ -104,6 +104,7 @@ UOM_ALIASES = {
     "compacted cubic yard": "ccy",
     "compacted cubic yards": "ccy",
 }
+RULE_IDS = tuple(f"R{number:03}" for number in range(1, 18))
 SEVERITY_WEIGHT = {"Critical": 20, "High": 10, "Medium": 5, "Low": 2}
 NS_MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 NS_REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
