@@ -8,6 +8,7 @@ import json
 import re
 import sys
 import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -94,10 +95,12 @@ class ArchivedReviewUiTests(unittest.TestCase):
     def open_archived_review(self):
         package, filename = self.package()
         body, headers = self.multipart(filename, package, True)
+        SESSIONS["idle"] = {"created": 0.0, "last_access": time.monotonic() - 31 * 60, "sheets": {}}
         status, _, page = self.request("POST", "/continue-review-package", body, headers)
         self.assertEqual(status, 200)
         token_match = re.search(rb"name='token' value='([^']+)'", page)
         self.assertIsNotNone(token_match)
+        self.assertNotIn("idle", SESSIONS, "opening an archive must remove idle sessions")
         return token_match.group(1).decode(), page, package, filename
 
     def test_get_contract_and_verifier_link_are_explicitly_not_reaudit(self):

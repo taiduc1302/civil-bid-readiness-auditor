@@ -21,6 +21,8 @@ from runtime_context import PAGE_KIND_REVIEW_FINDINGS, page_context
 # One explicit startup/composition boundary replaces onboarding import side
 # effects. Installers remain idempotent so tests/import reloads stay safe.
 compose_public_runtime()
+# The star import above bound ``page`` before the features wrapped it.
+page = _server.page
 
 from onboarding import guide_body
 from package_verification import read_package_upload, verification_page_body

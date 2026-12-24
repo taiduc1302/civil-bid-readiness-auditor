@@ -35,7 +35,12 @@ def expire_sessions() -> None:
 
 
 def store_session(token: str, session: dict) -> dict:
-    """Register a new local session with created + last-access timestamps."""
+    """Register a new local session with created + last-access timestamps.
+
+    Idle sessions are removed here too, so that a client that only ever opens new
+    sessions cannot make process memory grow without limit.
+    """
+    expire_sessions()
     return _register_session(SESSIONS, token, session)
 
 
