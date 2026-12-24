@@ -4,10 +4,12 @@ This layer checks exported Activity and Resource codes against an explicitly sup
 
 ## What it can report
 
-- `MATCH` — exact code exists and the supplied UOM is compatible after conservative spelling normalization.
-- `UNIT_MISMATCH` — exact code exists but supplied UOM differs; no conversion is attempted.
+- `MATCH` — exact code exists. For a Resource check, the supplied UOM is also compatible after conservative spelling normalization. For an Activity check, only the code was compared.
+- `UNIT_MISMATCH` — Resource checks only: exact code exists but supplied UOM differs; no conversion is attempted.
 - `NO_MATCH` — supplied code is absent from the governed reference snapshot.
 - `NOT_CHECKED` — no source code was supplied.
+
+The unit in an export row belongs to the resource (for example `HR` for an excavator), not to its parent Activity (for example `BCY`). The validator therefore never compares it with the Activity reference unit, and every matching Activity check states that the unit was not compared.
 
 ## Governance rules
 

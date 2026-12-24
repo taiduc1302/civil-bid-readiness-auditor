@@ -2,7 +2,9 @@
 
 This module never invents codes or repairs estimate values. It reports whether
 exported Activity/Resource codes are found in a governed reference snapshot and
-whether explicitly supplied units agree after conservative UOM normalization.
+whether explicitly supplied Resource units agree after conservative UOM
+normalization. Activity units are not compared: an export row carries the unit of
+its resource, not of its parent Activity.
 """
 from __future__ import annotations
 
@@ -15,6 +17,9 @@ from audit_engine import normalize_name, normalize_unit
 
 REFERENCE_STATUSES = ("MATCH", "UNIT_MISMATCH", "NO_MATCH", "NOT_CHECKED")
 MAX_REFERENCE_BYTES = 5 * 1024 * 1024
+ACTIVITY_MATCH_MESSAGE = (
+    "Exact governed Activity code match; the unit was not compared because the exported unit belongs to the resource row."
+)
 
 
 def parse_reference_csv(data: bytes, code_field: str) -> list[dict[str, str]]:
@@ -131,7 +136,12 @@ def validate_export_rows(
         unit = row.get("unit", row.get("Unit", ""))
         if activity_reference is not None:
             activity_code = row.get("activity", row.get("Activity Code", ""))
-            check = validate_code(activity_code, unit, activity_reference)
+            # The exported unit describes the resource row (HR, EA, ...), not its
+            # parent Activity (BCY, M, ...). No Activity unit is exported, so only
+            # the code is checked and the message says that the unit was not.
+            check = validate_code(activity_code, "", activity_reference)
+            if check["status"] == "MATCH":
+                check["message"] = ACTIVITY_MATCH_MESSAGE
             results.append({"sheet": sheet, "source_row": source_row, "reference_type": "activity", **check})
         if resource_reference is not None:
             resource_code = row.get("resource_code", row.get("Resource Code", ""))

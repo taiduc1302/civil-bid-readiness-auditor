@@ -105,6 +105,30 @@ class GovernedReferenceValidationTests(unittest.TestCase):
         self.assertEqual(canonical[0]["__source_row"], "17")
         self.assertEqual(canonical[0]["__sheet"], "Estimate")
 
+    def test_resource_row_unit_is_not_compared_with_the_activity_unit(self):
+        activity = build_reference_index([{"activity_code": "EXC", "unit": "BCY"}], "activity_code")
+        resource = build_reference_index([{"resource_code": "EQ-EXC20", "unit": "HR"}], "resource_code")
+        row = {"activity": "EXC", "resource_code": "EQ-EXC20", "unit": "HR"}
+        by_type = {item["reference_type"]: item for item in validate_export_rows([row], activity, resource)}
+        self.assertEqual(by_type["activity"]["status"], "MATCH")
+        self.assertEqual(by_type["activity"]["reference_unit"], "BCY")
+        self.assertIn("unit was not compared", by_type["activity"]["message"])
+        self.assertEqual(by_type["resource"]["status"], "MATCH")
+
+        wrong_resource_unit = validate_export_rows([{**row, "unit": "EA"}], activity, resource)
+        self.assertEqual([item["status"] for item in wrong_resource_unit], ["MATCH", "UNIT_MISMATCH"])
+        unknown = validate_export_rows([{**row, "activity": "NOPE"}], activity, None)
+        self.assertEqual(unknown[0]["status"], "NO_MATCH")
+
+    def test_bundled_demo_has_no_activity_unit_mismatch(self):
+        activity = build_reference_index(self.read_csv("synthetic_activity_reference.csv"), "activity_code")
+        resource = build_reference_index(self.read_csv("synthetic_resource_reference.csv"), "resource_code")
+        for sample in ("synthetic_heavybid_style_resource_export.csv", "synthetic_hierarchical_civil_estimate.csv"):
+            with self.subTest(sample=sample):
+                results = validate_export_rows(self.read_csv(sample), activity, resource)
+                mismatched = [item["code"] for item in results if item["reference_type"] == "activity" and item["status"] == "UNIT_MISMATCH"]
+                self.assertEqual(mismatched, [])
+
 
 if __name__ == "__main__":
     unittest.main()
