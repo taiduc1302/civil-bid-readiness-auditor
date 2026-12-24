@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 from typing import Any, Iterable
 
 from archived_review import ARCHIVED_REVIEW_SESSION_MODE, UNSPECIFIED_SESSION_MODE
-from audit_engine import RULE_IDS, SEVERITY_WEIGHT, normalize_name
+from audit_engine import RULE_SEVERITY, SEVERITY_WEIGHT, normalize_name
 from finding_review import validate_disposition
 from reference_validation import REFERENCE_STATUSES
 from review_delta import classify_finding_change, classify_metadata_change, classify_reference_change
@@ -69,13 +69,13 @@ _METADATA_SCHEMA = {
 # Fields that hold one of a few values; the review-package verifier refuses any other too.
 _KNOWN_VALUES = {
     "severity": tuple(SEVERITY_WEIGHT),
-    "rule_id": RULE_IDS,
+    "rule_id": tuple(RULE_SEVERITY),
     "status": REFERENCE_STATUSES,
     "reference_type": ("activity", "resource"),
     "authority_status": ("NOT_ESTABLISHED_BY_APP",),
 }
 _LOWEST_NUMBERS = {"id": 1, "row": 0, "size_bytes": 0}
-_TEXT_FORMS = {"sha256": r"[0-9a-f]{64}", "source_row": r"[0-9]+"}
+_TEXT_FORMS = {"sha256": r"[0-9a-f]{64}", "source_row": r"[1-9][0-9]*"}
 _FINDING_ANCHOR_FIELDS = ("sheet", "row", "rule_id", "field")
 _REFERENCE_ANCHOR_FIELDS = ("reference_type", "sheet", "source_row", "code")
 MAX_DELTA_EXPORT_BYTES = 50 * 1024 * 1024
@@ -422,6 +422,9 @@ def _validate_change_rows(result: dict[str, Any]) -> None:
                 if item[f"{side}_review"] is not None:
                     raise ValueError(f"Review Delta comparison finding {side}_review has no matching finding.")
             else:
+                rule_id, severity = item[side]["rule_id"], item[side]["severity"]
+                if severity != RULE_SEVERITY[rule_id]:
+                    raise ValueError(f"Review Delta comparison finding {side} evidence has a severity that {rule_id} never has: {severity}")
                 _require_schema(item[f"{side}_review"], _REVIEW_SCHEMA, f"finding {side}_review")
                 _require_review_state(item[f"{side}_review"], f"finding {side}_review")
         require_derived(
@@ -456,6 +459,19 @@ def _validate_same_package(result: dict[str, Any]) -> None:
         item["before"] != item["after"] or item.get("before_review") != item.get("after_review") for item in rows
     ):
         raise ValueError("Review Delta comparison reports a change although both sides are the same package.")
+
+
+def _validate_numbering(result: dict[str, Any]) -> None:
+    """An audit numbers its findings from 1 without a gap and names only rows that it reviewed."""
+    for side, package in (("before", "earlier"), ("after", "later")):
+        findings = [item[side] for item in result["finding_changes"] if item[side] is not None]
+        if sorted(finding["id"] for finding in findings) != list(range(1, len(findings) + 1)):
+            raise ValueError(f"Review Delta comparison {package} finding IDs are not the numbers from 1 to {len(findings)}.")
+        rows = {(finding["sheet"], finding["row"]) for finding in findings if finding["row"]}
+        # Every reviewed row gives one check per reference role.
+        checks = Counter(item[side]["reference_type"] for item in result["reference_changes"] if item[side] is not None)
+        if result[package]["rows_reviewed"] < max(1, len(rows), *checks.values()):
+            raise ValueError(f"Review Delta comparison {package} rows_reviewed is too low: an audit reviews at least one row, and every row that its evidence names.")
 
 
 def _validate_reference_files(result: dict[str, Any]) -> None:
@@ -526,6 +542,7 @@ def _validate_comparison_result(result: dict[str, Any]) -> None:
     _validate_lineage(result)
     _validate_change_rows(result)
     _validate_same_package(result)
+    _validate_numbering(result)
     _validate_reference_files(result)
 
 

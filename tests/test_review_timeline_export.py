@@ -49,7 +49,7 @@ def finding(change_type: str, before_status: str, after_status: str) -> dict[str
     evidence = {
         "id": 1,
         "severity": "High",
-        "rule_id": "R001",
+        "rule_id": "R002",
         "sheet": "Sheet 1",
         "row": 7,
         "field": "quantity",
@@ -59,7 +59,7 @@ def finding(change_type: str, before_status: str, after_status: str) -> dict[str
     }
     return {
         "change_type": change_type,
-        "anchor": {"sheet": "Sheet 1", "row": 7, "rule_id": "R001", "field": "quantity"},
+        "anchor": {"sheet": "Sheet 1", "row": 7, "rule_id": "R002", "field": "quantity"},
         "evidence_fields_changed": [],
         "review_fields_changed": [] if change_type == "UNCHANGED" else ["status"],
         "before": dict(evidence),

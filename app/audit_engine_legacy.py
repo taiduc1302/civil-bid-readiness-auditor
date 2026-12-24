@@ -104,7 +104,13 @@ UOM_ALIASES = {
     "compacted cubic yard": "ccy",
     "compacted cubic yards": "ccy",
 }
-RULE_IDS = tuple(f"R{number:03}" for number in range(1, 18))
+# The Review Delta verifier relies on these severities for older packages as well, so a rule
+# keeps its severity; a different one needs a new rule ID.
+RULE_SEVERITY = {
+    "R001": "Critical", "R002": "High", "R003": "High", "R004": "High", "R005": "High", "R006": "High",
+    "R007": "Medium", "R008": "Medium", "R009": "High", "R010": "High", "R011": "High", "R012": "High",
+    "R013": "Low", "R014": "Medium", "R015": "Medium", "R016": "High", "R017": "High",
+}
 SEVERITY_WEIGHT = {"Critical": 20, "High": 10, "Medium": 5, "Low": 2}
 NS_MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 NS_REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"

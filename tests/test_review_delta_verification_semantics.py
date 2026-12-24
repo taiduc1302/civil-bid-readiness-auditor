@@ -4,6 +4,7 @@ import copy
 import csv
 import io
 import json
+import re
 import sys
 import unittest
 import zipfile
@@ -13,7 +14,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
-from audit_engine import RULE_IDS, audit, parse_upload
+from audit_engine import RULE_SEVERITY, audit, parse_upload
 from finding_review import default_dispositions
 from review_delta import compare_review_packages
 from reference_metadata import build_reference_metadata
@@ -172,15 +173,16 @@ class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
                     row["anchor"][field] = value
             return mutate
 
-        for name, mutate in {
-            "rule_id": evidence("finding_changes", "rule_id", "R999"),
-            "row": evidence("finding_changes", "row", -3),
-            "id": evidence("finding_changes", "id", 0),
-            "source_row": evidence("reference_changes", "source_row", "two"),
-            "size_bytes": evidence("reference_metadata_changes", "size_bytes", -5),
-            "sha256": evidence("reference_metadata_changes", "sha256", "APPROVED BY OWNER", ("before",)),
-            "source_session_mode": lambda comparison: comparison["later"].update(source_session_mode="OWNER_APPROVED_FINAL"),
-        }.items():
+        for name, mutate in (
+            ("rule_id", evidence("finding_changes", "rule_id", "R999")),
+            ("row", evidence("finding_changes", "row", -3)),
+            ("id", evidence("finding_changes", "id", 0)),
+            ("source_row", evidence("reference_changes", "source_row", "two")),
+            ("source_row", evidence("reference_changes", "source_row", "0")),
+            ("size_bytes", evidence("reference_metadata_changes", "size_bytes", -5)),
+            ("sha256", evidence("reference_metadata_changes", "sha256", "APPROVED BY OWNER", ("before",))),
+            ("source_session_mode", lambda comparison: comparison["later"].update(source_session_mode="OWNER_APPROVED_FINAL")),
+        ):
             with self.subTest(name=name):
                 with self.assertRaisesRegex(ValueError, f"unsupported {name}"):
                     verify_review_delta_export(self.rewritten(mutate))
@@ -268,6 +270,41 @@ class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "same reference file two sizes"):
             verify_review_delta_export(self.rewritten(use_the_file_for_activities_too(1)))
 
+    def test_findings_are_numbered_and_name_reviewed_rows_only(self):
+        def same_number(comparison):
+            for item in comparison["finding_changes"]:
+                item["before"]["id"] = item["after"]["id"] = 1
+
+        def a_gap(comparison):
+            last = max(comparison["finding_changes"], key=lambda item: item["after"]["id"])
+            last["after"]["id"] += 1
+
+        for mutate in (same_number, a_gap):
+            with self.subTest(mutate=mutate.__name__):
+                with self.assertRaisesRegex(ValueError, "finding IDs"):
+                    verify_review_delta_export(self.rewritten(mutate))
+
+        for side in ("earlier", "later"):
+            for rows in (0, 2):  # the findings of the sample name more than two rows
+                with self.subTest(side=side, rows=rows):
+                    with self.assertRaisesRegex(ValueError, f"{side} rows_reviewed"):
+                        verify_review_delta_export(self.rewritten(lambda comparison: comparison[side].update(rows_reviewed=rows)))
+
+        def no_findings_and_no_rows(comparison):
+            comparison["finding_changes"] = comparison["reference_changes"] = []
+            comparison["later"]["rows_reviewed"] = 0
+
+        with self.assertRaisesRegex(ValueError, "later rows_reviewed"):
+            verify_review_delta_export(self.rewritten(no_findings_and_no_rows))
+
+    def test_a_rule_cannot_have_the_severity_of_another(self):
+        def understate(comparison):
+            row = next(item for item in comparison["finding_changes"] if item["before"]["severity"] == "High")
+            row["before"]["severity"] = row["after"]["severity"] = "Low"
+
+        with self.assertRaisesRegex(ValueError, "severity"):
+            verify_review_delta_export(self.rewritten(understate))
+
     def test_a_check_names_the_reference_code_that_its_status_implies(self):
         for values in (
             {"status": "MATCH", "reference_code": "M-9", "reference_unit": "EA"},
@@ -289,9 +326,11 @@ class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
         bundle = build_review_delta_export(compare_review_packages("a.zip", package, "copy of a.zip", package))[0]
         self.assertTrue(verify_review_delta_export(bundle)["valid"])
 
-    def test_known_rules_are_those_of_the_catalogue(self):
+    def test_known_rules_and_severities_are_those_of_the_catalogue_and_the_audit(self):
         with (ROOT / "product" / "rules_catalogue.csv").open(encoding="utf-8", newline="") as handle:
-            self.assertEqual([row["rule_id"] for row in csv.DictReader(handle)], list(RULE_IDS))
+            self.assertEqual([(row["rule_id"], row["severity"]) for row in csv.DictReader(handle)], list(RULE_SEVERITY.items()))
+        source = (ROOT / "app" / "audit_engine_hardened.py").read_text(encoding="utf-8")
+        self.assertEqual({rule: severity for severity, rule in re.findall(r'add\("(\w+)", "(R\d+)"', source)}, RULE_SEVERITY)
 
     def test_changed_rows_cannot_be_relabelled(self):
         def hide(kind, changed_key):
