@@ -18,7 +18,7 @@ from operational_reference import (
 from reference_metadata import build_reference_metadata
 from reference_validation import (
     REFERENCE_STATUSES,
-    RESOURCE_ROW_MESSAGE,
+    UNIT_NOT_COMPARED,
     build_reference_index,
     canonicalize_export_rows,
     parse_reference_csv,
@@ -403,12 +403,13 @@ def reference_panel(
 
     counts = Counter(item["status"] for item in results)
     summary = " | ".join(f"{status}: {counts.get(status, 0)}" for status in REFERENCE_STATUSES)
-    code_only = sum(item["message"] == RESOURCE_ROW_MESSAGE for item in results)
+    code_only = Counter(item["reference_type"] for item in results if UNIT_NOT_COMPARED in item["message"])
     # The default view hides these checks, because their status is MATCH.
-    code_only_html = (
-        f"<p>Activity checks without a unit comparison: {code_only}. These rows have a Resource Code, so their unit "
-        "belongs to that resource. All checks and the CSV show them.</p>"
-    ) if code_only else ""
+    code_only_html = "".join(
+        f"<p>{role.capitalize()} checks without a unit comparison: {code_only[role]}. Only the code matched; the message of "
+        "each check says why the unit was not compared. All checks and the CSV show them.</p>"
+        for role in ("activity", "resource") if code_only[role]
+    )
     rows = _reference_rows(groups)
     controls = _reference_controls(token, results, view, preserve, len(filtered))
     regular_html = f"""<section class='card'><h2>Governed reference validation</h2>

@@ -17,8 +17,10 @@ from audit_engine import normalize_name, normalize_unit
 
 REFERENCE_STATUSES = ("MATCH", "UNIT_MISMATCH", "NO_MATCH", "NOT_CHECKED")
 MAX_REFERENCE_BYTES = 5 * 1024 * 1024
+# Every MATCH for the code alone says so in these words; the results page counts them.
+UNIT_NOT_COMPARED = "the unit was not compared because"
 RESOURCE_ROW_MESSAGE = (
-    "Exact governed Activity code match; the unit was not compared because it belongs to the resource that this row names."
+    f"Exact governed Activity code match; {UNIT_NOT_COMPARED} it belongs to the resource that this row names."
 )
 ACTIVITY_MISMATCH_MESSAGE = (
     "Source unit differs from the supplied Activity unit; no conversion was attempted. "
@@ -122,7 +124,7 @@ def validate_code(code: Any, unit: Any, reference_index: dict[str, dict[str, str
     message = "Exact governed reference match."
     if not ref_unit or not raw_unit:
         missing = "the reference" if not ref_unit else "the export row"
-        message = f"Exact governed reference code match; the unit was not compared because {missing} has no unit."
+        message = f"Exact governed reference code match; {UNIT_NOT_COMPARED} {missing} has no unit."
     return {
         "status": "MATCH",
         "code": raw_code,

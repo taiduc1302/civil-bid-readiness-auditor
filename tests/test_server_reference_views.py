@@ -118,13 +118,13 @@ class ServerReferenceViewTests(unittest.TestCase):
         self.assertIn(b"<td class='NO_MATCH'>", filtered)
         self.assertNotIn(b"<td class='UNIT_MISMATCH'>", filtered)
 
-    def reference_page(self, estimate: bytes, activity_reference: bytes) -> bytes:
-        """Audit an estimate with the columns the app detects, then check it against Activity codes."""
+    def reference_page(self, estimate: bytes, reference: bytes, role: str = "activity") -> bytes:
+        """Audit an estimate with the columns the app detects, then check it against one reference."""
         sheets = parse_upload("estimate.csv", estimate)
         rows = sheets["estimate"]
         mapping, _ = detected_mapping([header for header in rows[0] if not header.startswith("__")])
         session = {"result": {}, "audit_sheets": sheets, "mappings": {"estimate": mapping}}
-        session.update(validate_reference_submission(session, {"activity_reference": ("ref.csv", activity_reference)}, {}))
+        session.update(validate_reference_submission(session, {f"{role}_reference": ("ref.csv", reference)}, {}))
         return reference_panel("token", session).encode()
 
     def test_cost_type_column_does_not_hide_an_activity_unit_mismatch(self):
@@ -142,6 +142,17 @@ class ServerReferenceViewTests(unittest.TestCase):
         )
         self.assertNotIn(b"<td class='MATCH'>", page)
         self.assertIn(b"Activity checks without a unit comparison: 1.", page)
+
+    def test_checks_with_a_blank_unit_are_counted_as_not_compared(self):
+        estimate = (
+            b"Activity Code,Resource Code,Description,Quantity,Unit,Rate\n"
+            b"EXC,EQ-1,Excavator,8,HR,185\nGRD,,Grading,9,HR,12\nPIP,,Pipe,9,,12\nTOP,,Topsoil,9,M,12\n"
+        )
+        page = self.reference_page(estimate, b"activity_code,unit\nEXC,BCY\nGRD,\nPIP,M\nTOP,M\n")
+        self.assertIn(b"MATCH: 4", page)
+        self.assertIn(b"Activity checks without a unit comparison: 3.", page)
+        page = self.reference_page(estimate, b"resource_code,unit\nEQ-1,\n", "resource")
+        self.assertIn(b"Resource checks without a unit comparison: 1.", page)
 
     def test_replacing_a_reference_keeps_both_views(self):
         token, _ = self.audited_with_resource_reference()
