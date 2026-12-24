@@ -8,16 +8,19 @@ import re
 import sys
 import unittest
 import zipfile
+from itertools import product
 from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
+from archived_review import build_archived_review_session
 from audit_engine import RULE_SEVERITY, audit, parse_upload
 from finding_review import default_dispositions
 from review_delta import compare_review_packages
 from reference_metadata import build_reference_metadata
+from reference_session import validate_reference_submission
 from review_delta_export import (
     _finding_csv,
     _metadata_csv,
@@ -317,6 +320,41 @@ class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "does not fit its status"):
                     verify_review_delta_export(self.rewritten(
                         lambda comparison: self.set_reference_check(comparison, "M-2", before=values, after=values)))
+
+    def test_deltas_between_packages_that_the_app_writes_are_never_refused(self):
+        header = "Bid Item,Activity,Resource Code,Description,Quantity,Unit,Rate\n"
+        rows = ["10,EXC,EQ-1,Dig,5,HR,9", "10,EXC,eq-1,Dig,8,DAY,9", "10,EXC,N/A,Dig all,0,BCY,1", "20,NO,#REF!,,x,HR,1", "20,PIP,0,=Pipe,1,,1"]
+        activities, resources = b"activity_code,unit\nEXC,BCY\nPIP,\n", b"resource_code,unit\nEQ-1,HR\n"
+        both = b"activity_code,resource_code,unit\nEXC,EQ-1,HR\nPIP,EQ-2,M\n"
+
+        def package(rows, **references):
+            sheets = parse_upload("estimate.csv", (header + "\n".join(rows)).encode())
+            mappings = {"estimate": {
+                "bid_item": "Bid Item", "activity": "Activity", "resource_code": "Resource Code",
+                "description": "Description", "quantity": "Quantity", "unit": "Unit", "rate": "Rate"}}
+            result = audit(sheets, mappings)
+            session = {
+                "filename": "estimate.csv", "result": result, "dispositions": default_dispositions(result),
+                "mappings": mappings, "audit_sheets": sheets}
+            if references:
+                files = {f"{role}_reference": (f"{role}.csv", data) for role, data in references.items()}
+                session.update(validate_reference_submission(session, files))
+            return build_review_package(session)[0]
+
+        packages = {
+            "first": package(rows, activity=activities, resource=resources),
+            "other estimate": package([*rows[1:], "30,EXC,EQ-2,New,1,HR,1"], activity=activities, resource=resources),
+            "other reference": package(rows, activity=activities, resource=b"resource_code,unit\nEQ-1,DAY\n0,LS\n"),
+            "one file for both roles": package(rows, activity=both, resource=both),
+            "no reference": package(rows),
+        }
+        continued = build_archived_review_session("first.zip", packages["first"])
+        continued["dispositions"][1] = {"status": "Reviewed", "reason": "Checked."}
+        packages["continued review"] = build_review_package(continued)[0]
+        for earlier, later in product(packages, repeat=2):
+            with self.subTest(earlier=earlier, later=later):
+                comparison = compare_review_packages("a.zip", packages[earlier], "b.zip", packages[later])
+                self.assertTrue(verify_review_delta_export(build_review_delta_export(comparison)[0])["valid"])
 
     def test_a_package_compared_with_itself_verifies(self):
         sample = ROOT / "samples" / "synthetic_civil_estimate.csv"

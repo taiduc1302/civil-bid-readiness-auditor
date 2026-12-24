@@ -100,7 +100,14 @@ After ZIP structure checks, `integrity.json` must exactly describe every non-int
 
 From that canonical JSON evidence, the verifier deterministically regenerates the expected manifest and all three CSVs and requires exact agreement with the archived bytes. It also requires the supported README safety text. Therefore a bundle that has merely been internally re-hashed after altering counts, change types, anchors, manifest fields, or CSV evidence fails closed.
 
-Successful verification returns only bounded escaped preview evidence plus lineage/count metadata; each previewed text is cut at 500 characters while the ZIP keeps it in full. It proves **bundle structure, hashes, and internal semantic consistency only**. It does not prove that either underlying estimate is correct, that either original review package still matches current project/source files, that a reference was authoritative, that the free text (messages, evidence, reasons, codes, filenames, revision labels) is what the app wrote, that any change is an improvement/regression, or that HeavyBid import is valid.
+Successful verification returns only bounded escaped preview evidence plus lineage/count metadata; each previewed text is cut at 500 characters while the ZIP keeps it in full. It proves **bundle structure, hashes, and internal semantic consistency only**. Someone who edits a bundle and renews its hashes can still change whatever nothing else in the bundle contradicts. Verification does not prove:
+
+- that this app wrote the bundle, or that the packages and reference files behind the recorded SHA-256 values exist; compare the values with the original files;
+- that the findings and checks follow from the estimate, because its rows are not in the bundle: a finding left out with the others renumbered, a `MATCH` in place of a `UNIT_MISMATCH`, or a higher `rows_reviewed` is not noticed;
+- what a reference file really lists: only checks that name the same file and contradict each other are noticed;
+- that the free text (messages, evidence, reasons, codes, sheet names, filenames, revision labels) is what the app wrote, or that a message fits its status;
+- which snapshot is older: `earlier` and `later` are the order in which the two packages were chosen;
+- that either estimate is correct, that a review package still matches the current project files, that a reference was authoritative, that a change is an improvement or a regression, or that HeavyBid import is valid.
 
 Session-only Operational Crew/Production evidence remains outside review-package v1 and delta-export v1 and is never reconstructed or inferred during verification.
 
