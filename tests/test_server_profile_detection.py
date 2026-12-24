@@ -109,6 +109,18 @@ class ServerProfileDetectionTests(unittest.TestCase):
                 self.assertEqual(mapping["description"], name)
                 self.assertIn("name='include__e' value='1' checked>", body)
 
+    def test_a_stand_in_for_the_description_is_pointed_out(self):
+        remark = "No column is named Description"
+        for name in ("Item", "Bid Item", "Scope"):
+            with self.subTest(name=name):
+                mapping, body = self.generic_sheet(f"{name},Work Description,Quantity,Unit,Rate")
+                self.assertEqual(mapping["description"], name)
+                self.assertIn(f"{remark}, so {name} was preselected for it.", body)
+                self.assertIn("name='include__e' value='1' checked>", body)
+        for header in ("Item,Description,Quantity,Unit,Rate", "Item,Description,Description,Quantity,Unit,Rate", "Work Description,Quantity,Unit,Rate"):
+            with self.subTest(header=header):
+                self.assertNotIn(remark, self.generic_sheet(header)[1])
+
     def test_repeated_columns_are_named_on_a_generic_sheet(self):
         sheets = parse_upload("e.csv", b"Description,Quantity,Unit,Rate,Amount,Amount\nDig,1,HR,10,10,12\n")
         body = mapping_page("t", {"sheets": sheets}).decode()
