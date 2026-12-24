@@ -71,6 +71,8 @@ A separate local `/verify-review-delta` flow accepts one `civil-estimate-review-
 
 The verifier requires the exact supported root-file member set and rejects directory entries, duplicate names, unsafe paths, missing/unexpected members, unreadable ZIP content, unsupported identities, oversized members, and excessive total uncompressed size.
 
+JSON members with a repeated key, extreme nesting, or a boolean where a version number is required are rejected.
+
 After ZIP structure checks, `integrity.json` must exactly describe every non-integrity member by byte size and SHA-256. Integrity success alone is not sufficient. The verifier then treats `review_delta.json` as the canonical archived comparison evidence and enforces:
 
 - supported comparison identity/version;
@@ -81,6 +83,10 @@ After ZIP structure checks, `integrity.json` must exactly describe every non-int
 - at most one metadata row per supported `activity` / `resource` role;
 - supported change-type vocabularies only;
 - string-only changed-field lists;
+- the exact v1 field set and value types of the comparison, both package lineages, and every row, anchor, evidence and review object; unknown or missing fields are rejected;
+- lineage identity: a valid package SHA-256, the supported package format/version/integrity version, and `same_*` flags that agree with the two lineages;
+- before/after evidence that belongs to its own anchor;
+- change types and changed-field lists derived again from the before/after evidence with the same rules as the comparator;
 - finding/reference/reference-metadata summary counts recomputed from the actual change rows.
 
 From that canonical JSON evidence, the verifier deterministically regenerates the expected manifest and all three CSVs and requires exact agreement with the archived bytes. It also requires the supported README safety text. Therefore a bundle that has merely been internally re-hashed after altering counts, change types, anchors, manifest fields, or CSV evidence fails closed.

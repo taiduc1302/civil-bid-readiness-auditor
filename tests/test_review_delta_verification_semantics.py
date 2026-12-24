@@ -14,7 +14,11 @@ sys.path.insert(0, str(ROOT / "app"))
 from audit_engine import audit, parse_upload
 from finding_review import default_dispositions
 from review_delta import compare_review_packages
+from reference_metadata import build_reference_metadata
 from review_delta_export import (
+    _finding_csv,
+    _metadata_csv,
+    _reference_csv,
     build_review_delta_export,
     delta_export_integrity,
     delta_export_manifest,
@@ -28,6 +32,12 @@ def _json_bytes(value):
 
 
 class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
+    def reference_check(self, code, status):
+        return {
+            "sheet": "Estimate", "source_row": 2, "reference_type": "resource", "status": status,
+            "code": code, "reference_code": "", "reference_unit": "", "message": "Fictional check.",
+        }
+
     def bundle(self):
         sample = ROOT / "samples" / "synthetic_civil_estimate.csv"
         result = audit(parse_upload(sample.name, sample.read_bytes()))
@@ -37,8 +47,13 @@ class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
             "dispositions": default_dispositions(result),
             "mappings": {},
         }
+        earlier["reference_results"] = [self.reference_check("M-1", "NO_MATCH"), self.reference_check("M-2", "MATCH")]
+        earlier["reference_metadata"] = [build_reference_metadata("resource", "codes.csv", b"one", "A")]
         later = copy.deepcopy(earlier)
         later["dispositions"][1] = {"status": "Reviewed", "reason": "Checked."}
+        later["reference_results"][0]["status"] = "MATCH"
+        later["reference_results"].append(self.reference_check("M-3", "MATCH"))
+        later["reference_metadata"] = [build_reference_metadata("resource", "codes.csv", b"two", "B")]
         comparison = compare_review_packages(
             "earlier.zip", build_review_package(earlier)[0],
             "later.zip", build_review_package(later)[0],
@@ -87,6 +102,133 @@ class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
         members["manifest.json"] = _json_bytes(delta_export_manifest(comparison))
         with self.assertRaisesRegex(ValueError, "unsupported finding change type"):
             verify_review_delta_export(self.make_rehashed_zip(members))
+
+    def rewritten(self, mutate):
+        """Change the comparison and regenerate every dependent member and hash consistently."""
+        members = self.members()
+        comparison = json.loads(members["review_delta.json"])
+        mutate(comparison)
+        for counts, rows in (
+            ("finding_counts", "finding_changes"),
+            ("reference_counts", "reference_changes"),
+            ("reference_metadata_counts", "reference_metadata_changes"),
+        ):
+            comparison[counts] = {key: 0 for key in comparison[counts]}
+            for row in comparison[rows]:
+                comparison[counts][row["change_type"]] += 1
+        members["review_delta.json"] = _json_bytes(comparison)
+        members["manifest.json"] = _json_bytes(delta_export_manifest(comparison))
+        members["finding_changes.csv"] = _finding_csv(comparison)
+        members["reference_changes.csv"] = _reference_csv(comparison)
+        members["reference_metadata_changes.csv"] = _metadata_csv(comparison)
+        return self.make_rehashed_zip(members)
+
+    def test_rewriting_without_a_change_still_verifies(self):
+        self.assertTrue(verify_review_delta_export(self.rewritten(lambda comparison: None))["valid"])
+
+    def test_changed_rows_cannot_be_relabelled(self):
+        def hide(kind, changed_key):
+            def mutate(comparison):
+                row = next(item for item in comparison[kind] if item["change_type"] not in ("UNCHANGED", "ADDED", "REMOVED"))
+                row["change_type"] = "UNCHANGED"
+                row[changed_key] = []
+            return mutate
+
+        def wrong_field_list(comparison):
+            row = next(item for item in comparison["finding_changes"] if item["change_type"] == "REVIEW_CHANGED")
+            row["review_fields_changed"] = ["status"]
+
+        def added_as_removed(comparison):
+            comparison["reference_changes"][-1]["change_type"] = "REMOVED"
+
+        for name, mutate in {
+            "finding": hide("finding_changes", "review_fields_changed"),
+            "reference": hide("reference_changes", "fields_changed"),
+            "metadata": hide("reference_metadata_changes", "fields_changed"),
+            "field list": wrong_field_list,
+            "added": added_as_removed,
+        }.items():
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, "does not match its before/after evidence"):
+                    verify_review_delta_export(self.rewritten(mutate))
+
+    def test_row_evidence_must_belong_to_its_anchor(self):
+        def move_finding(comparison):
+            comparison["finding_changes"][0]["anchor"]["row"] = 9999
+
+        def move_reference(comparison):
+            comparison["reference_changes"][0]["anchor"]["code"] = "OTHER"
+
+        for mutate in (move_finding, move_reference):
+            with self.subTest(mutate=mutate.__name__):
+                with self.assertRaisesRegex(ValueError, "does not belong to its anchor"):
+                    verify_review_delta_export(self.rewritten(mutate))
+
+    def test_unknown_or_missing_fields_are_rejected_at_every_level(self):
+        def path(*keys):
+            def mutate(comparison):
+                target = comparison
+                for key in keys:
+                    target = target[key]
+                target["original_review_packages"] = "UEsDBA=="
+            return mutate
+
+        targets = {
+            "top": path(),
+            "lineage": path("earlier"),
+            "finding row": path("finding_changes", 0),
+            "finding anchor": path("finding_changes", 0, "anchor"),
+            "finding evidence": path("finding_changes", 0, "before"),
+            "finding review": path("finding_changes", 0, "after_review"),
+            "reference row": path("reference_changes", 0),
+            "reference evidence": path("reference_changes", 0, "after"),
+            "metadata row": path("reference_metadata_changes", 0),
+            "metadata evidence": path("reference_metadata_changes", 0, "after"),
+            "empty lineage": lambda comparison: comparison.update(later={}),
+        }
+        for name, mutate in targets.items():
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, "unsupported or missing fields"):
+                    verify_review_delta_export(self.rewritten(mutate))
+
+    def test_lineage_values_and_flags_are_checked(self):
+        for change, message in (
+            ({"package_sha256": "abc"}, "package_sha256"),
+            ({"package_version": True}, "package_version"),
+            ({"rows_reviewed": -1}, "rows_reviewed"),
+            ({"package_format": "other"}, "package_format"),
+            ({"source_filename": "other.csv"}, "same_source_filename"),
+        ):
+            with self.subTest(change=change):
+                with self.assertRaisesRegex(ValueError, message):
+                    verify_review_delta_export(self.rewritten(lambda comparison: comparison["later"].update(change)))
+
+    def test_duplicate_json_keys_are_rejected(self):
+        members = self.members()
+        text = members["review_delta.json"].decode("utf-8")
+        members["review_delta.json"] = text.replace(
+            '"correctness_inferred": false', '"correctness_inferred": true,\n  "correctness_inferred": false', 1
+        ).encode("utf-8")
+        with self.assertRaisesRegex(ValueError, "repeats the key correctness_inferred"):
+            verify_review_delta_export(self.make_rehashed_zip(members))
+
+    def test_boolean_versions_and_extreme_nesting_are_rejected(self):
+        members = self.members()
+        members["manifest.json"] = members["manifest.json"].replace(b'"export_version": 1', b'"export_version": true')
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            verify_review_delta_export(self.make_rehashed_zip(members))
+
+        for replacement in (
+            lambda data: data.replace(b'"integrity_version": 1', b'"integrity_version": true'),
+            lambda data: b"[" * 200_000 + b"]" * 200_000,
+        ):
+            members = self.members()
+            output = io.BytesIO()
+            with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as book:
+                for name, payload in members.items():
+                    book.writestr(name, replacement(payload) if name == "integrity.json" else payload)
+            with self.assertRaisesRegex(ValueError, "integrity"):
+                verify_review_delta_export(output.getvalue())
 
 
 if __name__ == "__main__":

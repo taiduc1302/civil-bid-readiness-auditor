@@ -68,6 +68,45 @@ def _changed_fields(before: dict[str, Any], after: dict[str, Any], fields: tuple
     return [field for field in fields if str(before.get(field, "")) != str(after.get(field, ""))]
 
 
+def classify_finding_change(
+    old: dict[str, Any] | None,
+    new: dict[str, Any] | None,
+    old_review: dict[str, Any] | None,
+    new_review: dict[str, Any] | None,
+) -> tuple[str, list[str], list[str]]:
+    """Derive change type and changed-field lists from before/after evidence only."""
+    if old is None or new is None:
+        return "ADDED" if old is None else "REMOVED", list(_FINDING_EVIDENCE_FIELDS), list(_REVIEW_FIELDS)
+    evidence_changed = _changed_fields(old, new, _FINDING_EVIDENCE_FIELDS)
+    review_changed = _changed_fields(old_review or {}, new_review or {}, _REVIEW_FIELDS)
+    if evidence_changed and review_changed:
+        change_type = "EVIDENCE_AND_REVIEW_CHANGED"
+    elif evidence_changed:
+        change_type = "EVIDENCE_CHANGED"
+    elif review_changed:
+        change_type = "REVIEW_CHANGED"
+    else:
+        change_type = "UNCHANGED"
+    return change_type, evidence_changed, review_changed
+
+
+def _classify_row_change(
+    old: dict[str, Any] | None, new: dict[str, Any] | None, fields: tuple[str, ...]
+) -> tuple[str, list[str]]:
+    if old is None or new is None:
+        return "ADDED" if old is None else "REMOVED", list(fields)
+    fields_changed = _changed_fields(old, new, fields)
+    return "CHANGED" if fields_changed else "UNCHANGED", fields_changed
+
+
+def classify_reference_change(old: dict[str, Any] | None, new: dict[str, Any] | None) -> tuple[str, list[str]]:
+    return _classify_row_change(old, new, _REFERENCE_COMPARE_FIELDS)
+
+
+def classify_metadata_change(old: dict[str, Any] | None, new: dict[str, Any] | None) -> tuple[str, list[str]]:
+    return _classify_row_change(old, new, _METADATA_FIELDS)
+
+
 def _finding_deltas(before: dict[str, Any], after: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, int]]:
     before_index = _unique_index(before["result"]["findings"], _finding_anchor, "finding anchors in the earlier snapshot")
     after_index = _unique_index(after["result"]["findings"], _finding_anchor, "finding anchors in the later snapshot")
@@ -76,31 +115,9 @@ def _finding_deltas(before: dict[str, Any], after: dict[str, Any]) -> tuple[list
     for anchor in sorted(set(before_index) | set(after_index)):
         old = before_index.get(anchor)
         new = after_index.get(anchor)
-        if old is None:
-            change_type = "ADDED"
-            old_review = None
-            new_review = _finding_state(after, new)
-            evidence_changed = list(_FINDING_EVIDENCE_FIELDS)
-            review_changed = list(_REVIEW_FIELDS)
-        elif new is None:
-            change_type = "REMOVED"
-            old_review = _finding_state(before, old)
-            new_review = None
-            evidence_changed = list(_FINDING_EVIDENCE_FIELDS)
-            review_changed = list(_REVIEW_FIELDS)
-        else:
-            old_review = _finding_state(before, old)
-            new_review = _finding_state(after, new)
-            evidence_changed = _changed_fields(old, new, _FINDING_EVIDENCE_FIELDS)
-            review_changed = _changed_fields(old_review, new_review, _REVIEW_FIELDS)
-            if evidence_changed and review_changed:
-                change_type = "EVIDENCE_AND_REVIEW_CHANGED"
-            elif evidence_changed:
-                change_type = "EVIDENCE_CHANGED"
-            elif review_changed:
-                change_type = "REVIEW_CHANGED"
-            else:
-                change_type = "UNCHANGED"
+        old_review = None if old is None else _finding_state(before, old)
+        new_review = None if new is None else _finding_state(after, new)
+        change_type, evidence_changed, review_changed = classify_finding_change(old, new, old_review, new_review)
         counts[change_type] += 1
         rows.append({
             "change_type": change_type,
@@ -128,15 +145,7 @@ def _reference_deltas(before: dict[str, Any], after: dict[str, Any]) -> tuple[li
     for anchor in sorted(set(before_index) | set(after_index)):
         old = before_index.get(anchor)
         new = after_index.get(anchor)
-        if old is None:
-            change_type = "ADDED"
-            fields_changed = list(_REFERENCE_COMPARE_FIELDS)
-        elif new is None:
-            change_type = "REMOVED"
-            fields_changed = list(_REFERENCE_COMPARE_FIELDS)
-        else:
-            fields_changed = _changed_fields(old, new, _REFERENCE_COMPARE_FIELDS)
-            change_type = "CHANGED" if fields_changed else "UNCHANGED"
+        change_type, fields_changed = classify_reference_change(old, new)
         counts[change_type] += 1
         rows.append({
             "change_type": change_type,
@@ -173,15 +182,7 @@ def _metadata_deltas(before: dict[str, Any], after: dict[str, Any]) -> tuple[lis
     for role in sorted(set(old_index) | set(new_index)):
         old = old_index.get(role)
         new = new_index.get(role)
-        if old is None:
-            change_type = "ADDED"
-            fields_changed = list(_METADATA_FIELDS)
-        elif new is None:
-            change_type = "REMOVED"
-            fields_changed = list(_METADATA_FIELDS)
-        else:
-            fields_changed = _changed_fields(old, new, _METADATA_FIELDS)
-            change_type = "CHANGED" if fields_changed else "UNCHANGED"
+        change_type, fields_changed = classify_metadata_change(old, new)
         counts[change_type] += 1
         rows.append({
             "change_type": change_type,
