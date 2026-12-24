@@ -289,6 +289,14 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn("Check the description", body)
         self.assertEqual([name for name in self.untouched(body) if name.startswith("include__")], ["include__Base"])
 
+    def test_a_column_name_with_a_line_break_is_read(self):
+        """Excel cells hold such names; browsers send the line break as CR LF, whatever the page held."""
+        fields = self.mapping_form('"Item\nDescription",Quantity,Unit,"Unit\nPrice"\nPipe,2,EA,10')
+        self.assertIn("include__e", fields)
+        status, _ = self.run_audit({name: re.sub(r"\r?\n", "\r\n", value) for name, value in fields.items()})
+        self.assertEqual(status, 200)
+        self.assertEqual(SESSIONS[fields["token"]]["result"]["findings"], [])
+
     def test_expired_export_returns_safe_error(self):
         status, _, body = self.request("GET", "/export/findings?token=not-a-session")
         self.assertEqual(status, 404)

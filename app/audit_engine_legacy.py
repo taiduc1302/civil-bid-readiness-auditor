@@ -202,12 +202,13 @@ def unclear_columns(headers: list[str]) -> dict[str, list[str]]:
 
 
 def distinct_headers(values: list[str]) -> list[str]:
-    """Trimmed header names; a name that occurs more than once carries its column number.
+    """Header names on one line; a name that occurs more than once carries its column number.
 
     Rows are read by header name, so a second column of the same name would replace
-    the first without a word. ``column_map`` leaves such a field to the reviewer.
+    the first without a word. ``column_map`` leaves such a field to the reviewer. A
+    browser returns a line break as CR LF, and the column would not be found again.
     """
-    headers = [value.strip() for value in values]
+    headers = [" ".join(value.split()) for value in values]
     counts = Counter(normalize_name(header) for header in headers)
     return [
         f"{header} (column {position})" if header and counts[normalize_name(header)] > 1 else header
