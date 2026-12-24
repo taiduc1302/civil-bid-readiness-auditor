@@ -11,11 +11,12 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
+import package_preview
 from audit_engine import audit, parse_upload
 from finding_review import MAX_REVIEW_REASON_CHARS, default_dispositions, set_disposition
 from package_preview import inspect_review_package_members, snapshot_preview_body
 from reference_metadata import build_reference_metadata
-from review_package import build_review_package, integrity_manifest, verify_review_package
+from review_package import MAX_MEMBER_BYTES, build_review_package, integrity_manifest, verify_review_package
 
 
 class PackagePreviewTests(unittest.TestCase):
@@ -159,6 +160,15 @@ class PackagePreviewTests(unittest.TestCase):
         with patch("review_package.MAX_PACKAGE_ROWS", 13):
             with self.assertRaisesRegex(ValueError, "cannot be exported.*more than 13 rows"):
                 build_review_package(self.session())
+
+    def test_row_limit_is_out_of_reach_for_files_within_the_size_limit(self):
+        """The limit stops crafted files of tiny rows; no real audit may meet it before the 25 MB of a member."""
+        row = {"sheet": "S", "row": "2", "field": "unit", "message": "Unit is blank.", "evidence": "", "id": "1",
+               "severity": "Medium", "rule_id": "R007", "recommended_action": "Enter or verify the unit.",
+               "review_status": "Open", "review_reason": ""}  # the shortest texts of any rule
+        for fields in (package_preview._FINDING_FIELDS, package_preview._REVIEW_FIELDS):
+            size = len(",".join(row[field] for field in fields)) + 2
+            self.assertGreater(size * package_preview.MAX_PACKAGE_ROWS, MAX_MEMBER_BYTES)
 
     def test_longest_accepted_review_reason_still_verifies(self):
         session = self.session()

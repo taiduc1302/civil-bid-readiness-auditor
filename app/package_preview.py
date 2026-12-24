@@ -22,8 +22,10 @@ from zip_safety import MEMBER_READ_ERRORS
 
 PREVIEW_ROW_LIMIT = 100
 # Rows are held in memory while they are checked; tiny rows would otherwise let a
-# small ZIP within the byte limits expand into millions of Python objects.
-MAX_PACKAGE_ROWS = 100_000
+# small ZIP within the byte limits expand into millions of Python objects. The
+# shortest row the app writes takes 66 bytes, so a real file meets the 25 MB
+# member limit first.
+MAX_PACKAGE_ROWS = 400_000
 _AUTHORITY_STATUS = "NOT_ESTABLISHED_BY_APP"
 _AUTHORITY_ERROR = "Verified review package claims reference authority that the app never establishes."
 _FINDING_FIELDS = (
