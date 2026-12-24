@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import html
 from http import HTTPStatus
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import server_legacy as _server
 from server_legacy import *  # noqa: F401,F403 - compatibility re-export
@@ -384,7 +384,18 @@ class Handler(_server.Handler):
                 if not session or "result" not in session:
                     self.send_html(home("This temporary audit session is no longer available. Upload the file again."), HTTPStatus.NOT_FOUND)
                     return
-                content, filename = build_review_package(session)
+                try:
+                    content, filename = build_review_package(session)
+                except ValueError as exc:
+                    back = html.escape(f"/results?token={quote(token, safe='')}", quote=True)
+                    self.send_html(
+                        _server.page(
+                            "Review package not exported",
+                            f"<div class='error'>{html.escape(str(exc))}</div><p><a href='{back}'>Return to review</a></p>",
+                        ),
+                        HTTPStatus.BAD_REQUEST,
+                    )
+                    return
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "application/zip")
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')

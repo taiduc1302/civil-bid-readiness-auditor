@@ -13,6 +13,10 @@ REVIEW_STATUSES = (
     "Suppressed",
 )
 
+# Longest reason that still fits one CSV field in review.csv: Python's CSV reader
+# accepts 131,072 characters and the spreadsheet guard may add one apostrophe.
+MAX_REVIEW_REASON_CHARS = 131_071
+
 
 def default_dispositions(result: dict[str, Any]) -> dict[int, dict[str, str]]:
     return {int(f["id"]): {"status": "Open", "reason": ""} for f in result.get("findings", [])}
@@ -28,11 +32,20 @@ def validate_disposition(status: str, reason: str = "") -> tuple[str, str]:
     return status, reason
 
 
+def require_storable_reason(reason: str) -> None:
+    """Refuse a newly entered reason that the review package could not hold."""
+    if len(reason) > MAX_REVIEW_REASON_CHARS:
+        raise ValueError(
+            f"A review reason can hold at most {MAX_REVIEW_REASON_CHARS:,} characters; this one has {len(reason):,}."
+        )
+
+
 def set_disposition(dispositions: dict[int, dict[str, str]], finding_id: int, status: str, reason: str = "") -> None:
     finding_id = int(finding_id)
     if finding_id not in dispositions:
         raise ValueError(f"Unknown finding id: {finding_id}")
     status, reason = validate_disposition(status, reason)
+    require_storable_reason(reason)
     dispositions[finding_id] = {"status": status, "reason": reason}
 
 

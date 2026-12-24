@@ -294,6 +294,11 @@ class BulkReviewPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ids do not match"):
             apply_bulk_review_plan(self.result, self.dispositions, plan)
 
+    def test_overlong_reason_is_refused_before_a_plan_exists(self):
+        result = {"findings": [{"id": 1}]}
+        with self.assertRaisesRegex(ValueError, "at most 131,071 characters"):
+            build_bulk_review_plan(result, {}, [1], "Reviewed", "x" * 140_000, ownership_acknowledged=True)
+
 
 if __name__ == "__main__":
     unittest.main()

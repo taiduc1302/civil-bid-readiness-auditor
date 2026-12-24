@@ -12,7 +12,7 @@ import json
 import re
 from typing import Any, Iterable
 
-from finding_review import set_disposition, validate_disposition
+from finding_review import require_storable_reason, set_disposition, validate_disposition
 
 PLAN_FORMAT = "civil-estimate-bulk-review-plan"
 PLAN_VERSION = 2
@@ -86,6 +86,7 @@ def build_bulk_review_plan(
         raise ValueError("Bulk review requires explicit human-ownership acknowledgement.")
 
     target_status, reason = validate_disposition(target_status, reason)
+    require_storable_reason(reason)
     selected_ids = _normalize_ids(finding_ids)
 
     findings = {int(item["id"]): item for item in result.get("findings", [])}

@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from review_package import verify_review_package
-from server import Handler, ThreadingHTTPServer
+from server import Handler, SESSIONS, ThreadingHTTPServer
 
 
 class ServerPackageTests(unittest.TestCase):
@@ -76,6 +76,14 @@ class ServerPackageTests(unittest.TestCase):
         verified = verify_review_package(data)
         self.assertTrue(verified["valid"])
         self.assertFalse(verified["session_restored"])
+
+    def test_package_beyond_the_verifier_limits_returns_a_clear_error(self):
+        token = self.audited_sample()
+        SESSIONS[token]["result"]["findings"][0]["evidence"] = "x" * 140_000
+        status, _, body = self.request("GET", f"/export/package?token={token}")
+        self.assertEqual(status, 400)
+        self.assertIn(b"cannot be exported", body)
+        self.assertIn(f"/results?token={token}".encode(), body)
 
     def test_missing_package_session_returns_safe_error(self):
         status, _, body = self.request("GET", "/export/package?token=missing")

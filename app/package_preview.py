@@ -16,6 +16,7 @@ from collections import Counter
 from typing import Any
 
 from finding_review import REVIEW_STATUSES, validate_disposition
+from reference_metadata import safe_csv_text
 from reference_validation import REFERENCE_STATUSES
 
 PREVIEW_ROW_LIMIT = 100
@@ -209,7 +210,8 @@ def inspect_review_package_members(
         metadata = metadata_by_role.get(role)
         if metadata:
             for field, expected in metadata.items():
-                if row[field] != expected:
+                # references.csv holds the spreadsheet-safe form of the manifest text.
+                if row[field] != safe_csv_text(expected):
                     raise ValueError("Verified review package reference metadata does not match references.csv.")
 
     manifest_reference_counts_raw = manifest.get("reference_status_counts", {})

@@ -1,6 +1,7 @@
 """Deterministic in-memory ZIP export and integrity verification for review sessions."""
 from __future__ import annotations
 
+import csv
 import hashlib
 import io
 import json
@@ -99,6 +100,24 @@ def integrity_manifest(members: dict[str, bytes]) -> dict[str, Any]:
     }
 
 
+def _require_verifiable_members(members: dict[str, bytes]) -> None:
+    """Refuse an export that this app's own verifier could not open again."""
+    for name, data in sorted(members.items()):
+        if len(data) > MAX_MEMBER_BYTES:
+            raise ValueError(f"Review package cannot be exported: {name} exceeds the 25 MB verification limit.")
+        if name.endswith(".csv"):
+            try:
+                for _ in csv.reader(io.StringIO(data.decode("utf-8"))):
+                    pass
+            except csv.Error as exc:
+                raise ValueError(
+                    f"Review package cannot be exported: a text value in {name} is longer than "
+                    f"{csv.field_size_limit():,} characters. Shorten that text in the source estimate, reference, or review reason."
+                ) from exc
+    if sum(len(data) for data in members.values()) > MAX_TOTAL_UNCOMPRESSED_BYTES:
+        raise ValueError("Review package cannot be exported: it exceeds the 75 MB uncompressed verification limit.")
+
+
 def build_review_package(session: dict[str, Any]) -> tuple[bytes, str]:
     """Return deterministic ZIP bytes and a safe download filename."""
     if "result" not in session:
@@ -128,11 +147,14 @@ def build_review_package(session: dict[str, Any]) -> tuple[bytes, str]:
     members["integrity.json"] = (
         json.dumps(integrity, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     ).encode("utf-8")
+    _require_verifiable_members(members)
 
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as book:
         for name in sorted(members):
             _write_member(book, name, members[name])
+    if output.tell() > MAX_PACKAGE_BYTES:
+        raise ValueError("Review package cannot be exported: it exceeds the 50 MB verification limit.")
     return output.getvalue(), package_filename(str(session.get("filename", "review")))
 
 

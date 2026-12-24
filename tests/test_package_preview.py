@@ -6,13 +6,15 @@ import sys
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
 from audit_engine import audit, parse_upload
-from finding_review import default_dispositions
+from finding_review import MAX_REVIEW_REASON_CHARS, default_dispositions, set_disposition
 from package_preview import inspect_review_package_members, snapshot_preview_body
+from reference_metadata import build_reference_metadata
 from review_package import build_review_package, integrity_manifest, verify_review_package
 
 
@@ -101,6 +103,47 @@ class PackagePreviewTests(unittest.TestCase):
         changed = self.rebuild(package, mutate)
         with self.assertRaisesRegex(ValueError, "invalid review disposition"):
             verify_review_package(changed)
+
+    def test_formula_like_reference_metadata_still_verifies(self):
+        for text in ("-A", "=REV(1)", "+2", "@issue"):
+            with self.subTest(text=text):
+                session = self.session()
+                session["reference_results"] = [{
+                    "sheet": "synthetic_civil_estimate", "source_row": 2, "reference_type": "resource",
+                    "status": "NO_MATCH", "code": "M-1", "reference_code": "", "reference_unit": "", "message": "Not present.",
+                }]
+                session["reference_metadata"] = [
+                    build_reference_metadata("resource", f"{text}.csv", b"resource_code,unit\nEQ-1,HR\n", text)
+                ]
+                package, _ = build_review_package(session)
+                verified = verify_review_package(package)
+                self.assertEqual(verified["snapshot_preview"]["reference_metadata"][0]["revision"], text)
+
+        def mutate(members):
+            members["references.csv"] = members["references.csv"].replace(b"@issue,", b"@other,")
+
+        with self.assertRaisesRegex(ValueError, "metadata does not match"):
+            verify_review_package(self.rebuild(package, mutate))
+
+    def test_longest_accepted_review_reason_still_verifies(self):
+        session = self.session()
+        reason = "=" + "x" * (MAX_REVIEW_REASON_CHARS - 1)
+        set_disposition(session["dispositions"], 1, "Reviewed", reason)
+        package, _ = build_review_package(session)
+        self.assertTrue(verify_review_package(package)["valid"])
+
+    def test_package_that_could_not_be_verified_is_not_exported(self):
+        session = self.session()
+        session["result"]["findings"][0]["evidence"] = "x" * 140_000
+        with self.assertRaisesRegex(ValueError, "cannot be exported.*findings.csv.*longer than"):
+            build_review_package(session)
+
+        with patch("review_package.MAX_MEMBER_BYTES", 500):
+            with self.assertRaisesRegex(ValueError, "cannot be exported.*verification limit"):
+                build_review_package(self.session())
+        with patch("review_package.MAX_TOTAL_UNCOMPRESSED_BYTES", 500):
+            with self.assertRaisesRegex(ValueError, "cannot be exported.*uncompressed verification limit"):
+                build_review_package(self.session())
 
     def test_preview_requires_prior_integrity_result(self):
         package, _ = build_review_package(self.session())
