@@ -176,6 +176,16 @@ class GovernedReferenceValidationTests(unittest.TestCase):
                 self.assertEqual(check["status"], "MATCH")
                 self.assertIn("unit was not compared because it belongs to the resource", check["message"])
 
+    def test_a_placeholder_is_not_a_resource_code(self):
+        activity = build_reference_index([{"activity_code": "EXC", "unit": "BCY"}], "activity_code")
+        for entry, status in (
+            ("N/A", "UNIT_MISMATCH"), ("n / a", "UNIT_MISMATCH"), ("#N/A", "UNIT_MISMATCH"), ("-", "UNIT_MISMATCH"),
+            ("--", "UNIT_MISMATCH"), ("NA", "MATCH"), ("0", "MATCH"),  # these two can be real codes
+        ):
+            with self.subTest(entry=entry):
+                check = validate_export_rows([{"activity": "EXC", "unit": "HR", "resource_code": entry}], activity, None)[0]
+                self.assertEqual(check["status"], status)
+
     def test_bundled_demo_has_no_activity_unit_mismatch(self):
         activity = build_reference_index(self.read_csv("synthetic_activity_reference.csv"), "activity_code")
         resource = build_reference_index(self.read_csv("synthetic_resource_reference.csv"), "resource_code")
