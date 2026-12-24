@@ -125,14 +125,16 @@ def detected_mapping(headers: list[str]) -> tuple[dict[str, str], str | None]:
 
 def _unclear_columns_note(headers: list[str]) -> str:
     """Name the columns that were left for the reviewer to choose."""
+    note = ""
     unclear = _fields_to_choose(headers)
     if unclear:
         fields = "; ".join(f"{field}: {', '.join(names)}" for field, names in unclear.items())
-        return f"<div class='notice'><strong>Your choice is needed.</strong> More than one column fits a field, so none was preselected and the sheet is not included yet. {html.escape(fields)}. Map the one that applies, then include the sheet.</div>"
-    repeated = [header for header in headers if REPEATED_COLUMN.search(header)]
-    if not repeated:
-        return ""
-    return f"<div class='notice'><strong>Your choice is needed.</strong> These column names occur more than once and were not preselected: {html.escape(', '.join(repeated))}. Map the one that applies.</div>"
+        note = f"<div class='notice'><strong>Your choice is needed.</strong> More than one column fits a field, so none was preselected and the sheet is not included yet. {html.escape(fields)}. Map the one that applies, then include the sheet.</div>"
+    named = {header for names in unclear.values() for header in names}
+    repeated = [header for header in headers if REPEATED_COLUMN.search(header) and header not in named]
+    if repeated:
+        note += f"<div class='notice'><strong>Your choice is needed.</strong> These column names occur more than once and were not preselected: {html.escape(', '.join(repeated))}. Map the one that applies.</div>"
+    return note
 
 
 def mapping_page(token: str, session: dict) -> bytes:

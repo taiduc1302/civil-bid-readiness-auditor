@@ -92,6 +92,16 @@ class ServerProfileDetectionTests(unittest.TestCase):
         self.assertIn("not preselected: Amount (column 5), Amount (column 6)", body)
         self.assertIn("name='include__e' value='1' checked>", body)
 
+    def test_repeated_optional_columns_are_named_next_to_an_unclear_required_field(self):
+        for repeated in ("Amount", "Resource Code"):
+            with self.subTest(repeated=repeated):
+                _, body = self.generic_sheet(
+                    f"Bid Item,Activity,Resource Type,Description,Resource Description,Quantity,Unit,Rate,{repeated},{repeated}")
+                self.assertIn("description: Description, Resource Description", body)
+                self.assertIn(f"not preselected: {repeated} (column 9), {repeated} (column 10)", body)
+        _, body = self.generic_sheet("Description,Quantity,Quantity,Unit,Rate")
+        self.assertEqual(body.count("Your choice is needed"), 1)  # no column is named twice
+
     def test_an_item_number_is_not_taken_for_the_description(self):
         for name in ("Description", "Item Description", "Resource Description"):
             with self.subTest(name=name):
