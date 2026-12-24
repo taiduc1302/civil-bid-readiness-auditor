@@ -10,7 +10,6 @@ from __future__ import annotations
 import csv
 import html
 import io
-import json
 import zipfile
 from collections import Counter
 from typing import Any
@@ -18,8 +17,15 @@ from typing import Any
 from finding_review import REVIEW_STATUSES, validate_disposition
 from reference_metadata import safe_csv_text
 from reference_validation import REFERENCE_STATUSES
+from strict_json import load_json_object
+from zip_safety import MEMBER_READ_ERRORS
 
 PREVIEW_ROW_LIMIT = 100
+# Rows are held in memory while they are checked; tiny rows would otherwise let a
+# small ZIP within the byte limits expand into millions of Python objects.
+MAX_PACKAGE_ROWS = 100_000
+_AUTHORITY_STATUS = "NOT_ESTABLISHED_BY_APP"
+_AUTHORITY_ERROR = "Verified review package claims reference authority that the app never establishes."
 _FINDING_FIELDS = (
     "id", "severity", "rule_id", "sheet", "row", "field", "message", "evidence", "recommended_action",
 )
@@ -43,18 +49,12 @@ _EXPECTED_SAFETY = {
 def _member(book: zipfile.ZipFile, name: str) -> bytes:
     try:
         return book.read(name)
-    except (zipfile.BadZipFile, RuntimeError, KeyError, NotImplementedError, OSError) as exc:
+    except MEMBER_READ_ERRORS as exc:
         raise ValueError(f"Verified review package member could not be read for preview: {name}") from exc
 
 
 def _json_object(book: zipfile.ZipFile, name: str) -> dict[str, Any]:
-    try:
-        value = json.loads(_member(book, name).decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError(f"Verified review package contains invalid preview JSON: {name}") from exc
-    if not isinstance(value, dict):
-        raise ValueError(f"Verified review package preview requires a JSON object in {name}.")
-    return value
+    return load_json_object(_member(book, name), f"Verified review package {name}")
 
 
 def _csv_rows(book: zipfile.ZipFile, name: str, fields: tuple[str, ...]) -> list[dict[str, str]]:
@@ -68,6 +68,8 @@ def _csv_rows(book: zipfile.ZipFile, name: str, fields: tuple[str, ...]) -> list
             )
         rows: list[dict[str, str]] = []
         for row in reader:
+            if len(rows) >= MAX_PACKAGE_ROWS:
+                raise ValueError(f"Verified review package {name} has more than {MAX_PACKAGE_ROWS:,} rows.")
             if None in row:
                 raise ValueError(f"Verified review package {name} contains extra CSV columns.")
             rows.append({field: str(row.get(field, "") or "") for field in fields})
@@ -111,6 +113,8 @@ def _manifest_metadata_by_role(manifest: dict[str, Any]) -> dict[str, dict[str, 
         role = str(item.get("role", "")).strip().casefold()
         if role not in ("activity", "resource") or role in by_role:
             raise ValueError("Verified review package manifest reference metadata has an invalid or duplicate role.")
+        if item.get("authority_status") != _AUTHORITY_STATUS:
+            raise ValueError(_AUTHORITY_ERROR)
         by_role[role] = {
             "reference_filename": str(item.get("filename", "") or ""),
             "reference_revision": str(item.get("revision", "") or ""),
@@ -206,6 +210,8 @@ def inspect_review_package_members(
             raise ValueError("Verified review package references.csv contains an unsupported status.")
         if role not in ("activity", "resource"):
             raise ValueError("Verified review package references.csv contains an unsupported reference type.")
+        if row["authority_status"] not in ("", _AUTHORITY_STATUS):
+            raise ValueError(_AUTHORITY_ERROR)
         reference_counts[status] += 1
         metadata = metadata_by_role.get(role)
         if metadata:

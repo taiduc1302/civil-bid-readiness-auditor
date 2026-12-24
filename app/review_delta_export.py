@@ -13,6 +13,7 @@ from typing import Any, Iterable
 
 from review_delta import classify_finding_change, classify_metadata_change, classify_reference_change
 from strict_json import load_json_object
+from zip_safety import MEMBER_READ_ERRORS, is_directory_entry
 
 DELTA_EXPORT_FORMAT = "civil-estimate-review-delta-export"
 DELTA_EXPORT_VERSION = 1
@@ -467,7 +468,7 @@ def _validate_member_name(name: str) -> None:
 def _read_member(book: zipfile.ZipFile, name: str) -> bytes:
     try:
         return book.read(name)
-    except (zipfile.BadZipFile, RuntimeError, KeyError, NotImplementedError, OSError) as exc:
+    except MEMBER_READ_ERRORS as exc:
         raise ValueError(f"Review Delta export member could not be read safely: {name}") from exc
 
 
@@ -495,7 +496,7 @@ def verify_review_delta_export(data: bytes, *, include_canonical: bool = False) 
     with book:
         infos = book.infolist()
         for info in infos:
-            if info.is_dir():
+            if is_directory_entry(info):
                 raise ValueError(f"Review Delta export contains unsupported directory entry: {info.filename}")
             _validate_member_name(info.filename)
         names = [info.filename for info in infos]

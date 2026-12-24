@@ -125,6 +125,41 @@ class PackagePreviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "metadata does not match"):
             verify_review_package(self.rebuild(package, mutate))
 
+    def test_rehashed_authority_claim_is_rejected(self):
+        session = self.session()
+        session["reference_results"] = [{
+            "sheet": "s", "source_row": 2, "reference_type": "resource", "status": "NO_MATCH",
+            "code": "M-1", "reference_code": "", "reference_unit": "", "message": "Not present.",
+        }]
+        session["reference_metadata"] = [build_reference_metadata("resource", "codes.csv", b"x", "A")]
+        package, _ = build_review_package(session)
+
+        def claim_everywhere(members):
+            for name in ("manifest.json", "references.csv"):
+                members[name] = members[name].replace(b"NOT_ESTABLISHED_BY_APP", b"ESTABLISHED_BY_APP")
+
+        def claim_without_metadata(members):
+            manifest = json.loads(members["manifest.json"])
+            manifest["reference_metadata"] = []
+            members["manifest.json"] = json.dumps(manifest).encode()
+            members["references.csv"] = members["references.csv"].replace(b"NOT_ESTABLISHED_BY_APP", b"APPROVED")
+
+        for mutate in (claim_everywhere, claim_without_metadata):
+            with self.subTest(mutate=mutate.__name__):
+                with self.assertRaisesRegex(ValueError, "claims reference authority"):
+                    verify_review_package(self.rebuild(package, mutate))
+
+    def test_row_count_is_bounded_when_verifying_and_when_exporting(self):
+        package, _ = build_review_package(self.session())
+        with patch("package_preview.MAX_PACKAGE_ROWS", 14):
+            self.assertTrue(verify_review_package(package)["valid"])
+        with patch("package_preview.MAX_PACKAGE_ROWS", 13):
+            with self.assertRaisesRegex(ValueError, "more than 13 rows"):
+                verify_review_package(package)
+        with patch("review_package.MAX_PACKAGE_ROWS", 13):
+            with self.assertRaisesRegex(ValueError, "cannot be exported.*more than 13 rows"):
+                build_review_package(self.session())
+
     def test_longest_accepted_review_reason_still_verifies(self):
         session = self.session()
         reason = "=" + "x" * (MAX_REVIEW_REASON_CHARS - 1)
