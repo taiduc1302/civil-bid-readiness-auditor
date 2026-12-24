@@ -128,6 +128,24 @@ class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
     def test_rewriting_without_a_change_still_verifies(self):
         self.assertTrue(verify_review_delta_export(self.rewritten(lambda comparison: None))["valid"])
 
+    def test_review_states_the_app_never_writes_are_refused(self):
+        for state, words in (
+            ({"status": "Approved", "reason": ""}, "Unsupported review status"),
+            ({"status": "Suppressed", "reason": " "}, "require a review reason"),
+        ):
+            for sides in (("before_review", "after_review"), ("before_review",), ("after_review",)):
+                def mutate(comparison):
+                    row = next(item for item in comparison["finding_changes"] if item["change_type"] == "UNCHANGED")
+                    for side in sides:
+                        row[side] = dict(state)
+                    if len(sides) == 1:
+                        row["change_type"] = "REVIEW_CHANGED"
+                        row["review_fields_changed"] = [
+                            key for key in ("status", "reason") if row["before_review"][key] != row["after_review"][key]]
+                with self.subTest(state=state, sides=sides):
+                    with self.assertRaisesRegex(ValueError, words):
+                        verify_review_delta_export(self.rewritten(mutate))
+
     def test_changed_rows_cannot_be_relabelled(self):
         def hide(kind, changed_key):
             def mutate(comparison):

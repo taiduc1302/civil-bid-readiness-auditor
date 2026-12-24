@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import PurePosixPath
 from typing import Any, Iterable
 
+from finding_review import validate_disposition
 from review_delta import classify_finding_change, classify_metadata_change, classify_reference_change
 from strict_json import load_json_object
 from zip_safety import MEMBER_READ_ERRORS, is_directory_entry
@@ -352,6 +353,16 @@ def _validate_row_evidence(
             raise ValueError(f"Review Delta comparison {label} {side} evidence does not belong to its anchor.")
 
 
+def _require_review_state(review: dict[str, str], label: str) -> None:
+    """Accept only what a reviewer can enter in the app: a known status, and a reason when suppressed."""
+    try:
+        status, _ = validate_disposition(review["status"], review["reason"])
+    except ValueError as exc:
+        raise ValueError(f"Review Delta comparison {label} is invalid. {exc}") from exc
+    if status != review["status"]:
+        raise ValueError(f"Review Delta comparison {label} is invalid. Unsupported review status: {review['status']!r}")
+
+
 def _validate_change_rows(result: dict[str, Any]) -> None:
     """Derive every change type and changed-field list again from the archived evidence.
 
@@ -378,6 +389,7 @@ def _validate_change_rows(result: dict[str, Any]) -> None:
                     raise ValueError(f"Review Delta comparison finding {side}_review has no matching finding.")
             else:
                 _require_schema(item[f"{side}_review"], _REVIEW_SCHEMA, f"finding {side}_review")
+                _require_review_state(item[f"{side}_review"], f"finding {side}_review")
         require_derived(
             item,
             classify_finding_change(item["before"], item["after"], item["before_review"], item["after_review"]),
