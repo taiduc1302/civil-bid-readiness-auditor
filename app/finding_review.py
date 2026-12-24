@@ -49,10 +49,22 @@ def set_disposition(dispositions: dict[int, dict[str, str]], finding_id: int, st
     dispositions[finding_id] = {"status": status, "reason": reason}
 
 
+def _checked_states(result: dict[str, Any], dispositions: dict[int, dict[str, str]]) -> dict[int, dict[str, str]]:
+    """Validate every supplied review record before it becomes a count or an export."""
+    states = default_dispositions(result)
+    for finding_id, state in dispositions.items():
+        if finding_id not in states:
+            raise ValueError(f"Unknown finding id: {finding_id}")
+        status, reason = validate_disposition(state.get("status", ""), state.get("reason", ""))
+        states[finding_id] = {"status": status, "reason": reason}
+    return states
+
+
 def review_metrics(result: dict[str, Any], dispositions: dict[int, dict[str, str]]) -> dict[str, int]:
     counts = {status: 0 for status in REVIEW_STATUSES}
+    states = _checked_states(result, dispositions)
     for finding in result.get("findings", []):
-        state = dispositions.get(int(finding["id"]), {"status": "Open", "reason": ""})
+        state = states[int(finding["id"])]
         counts[state["status"]] += 1
     return counts
 
@@ -69,8 +81,9 @@ def findings_review_csv(result: dict[str, Any], dispositions: dict[int, dict[str
     out = io.StringIO(newline="")
     writer = csv.DictWriter(out, fieldnames=fields)
     writer.writeheader()
+    states = _checked_states(result, dispositions)
     for finding in result.get("findings", []):
-        state = dispositions.get(int(finding["id"]), {"status": "Open", "reason": ""})
+        state = states[int(finding["id"])]
         row = {key: finding.get(key, "") for key in fields if key in finding}
         row["review_status"] = state["status"]
         row["review_reason"] = state["reason"]
