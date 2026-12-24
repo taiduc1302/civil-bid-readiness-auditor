@@ -111,6 +111,11 @@ class XlsxHeaderDetectionTests(unittest.TestCase):
         self.assertEqual(sheet[0]["Custom Scope"], "Pipe")
         self.assertEqual(sheet[0]["__source_row"], "2")
 
+    def test_two_columns_of_one_name_keep_their_values(self):
+        data = xlsx_bytes([["Description", "Quantity", "Quantity", "Unit", "Rate"], ["Dig", "1200", "7", "HR", "10"]])
+        row = parse_upload("e.xlsx", data)["Estimate"][0]
+        self.assertEqual((row["Quantity (column 2)"], row["Quantity (column 3)"]), ("1200", "7"))
+
     def test_first_row_fallback_is_retained_when_alias_confidence_is_low(self):
         data = xlsx_bytes([
             ["Custom Scope", "Custom Qty", "Measure", "Custom Rate"],

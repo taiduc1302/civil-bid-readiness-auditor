@@ -6,10 +6,14 @@ HeavyBid databases, infer missing values, or validate company codebooks.
 """
 from __future__ import annotations
 
+import re
 from typing import Iterable
 
 
 PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT = "heavybid_style_resource_export"
+
+# The parser numbers the columns of a name that occurs more than once.
+REPEATED_COLUMN = re.compile(r" \(column \d+\)$")
 
 # Exact semantic candidates observed in common estimating exports. Matching is
 # case-insensitive and whitespace-normalized, but never fuzzy.

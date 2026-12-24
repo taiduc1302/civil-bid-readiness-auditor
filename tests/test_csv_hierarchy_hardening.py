@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
-from audit_engine import audit, parse_csv_bytes
+from audit_engine import InputError, audit, column_map, parse_csv_bytes
 
 
 class CsvAndHierarchyHardeningTests(unittest.TestCase):
@@ -35,6 +35,16 @@ class CsvAndHierarchyHardeningTests(unittest.TestCase):
         rows = parse_csv_bytes(data, "custom.csv")["custom"]
         self.assertEqual(rows[0]["Custom A"], "Pipe")
         self.assertEqual(rows[0]["__source_row"], "2")
+
+    def test_two_columns_of_one_name_both_stay_visible_and_none_is_chosen(self):
+        rows = parse_csv_bytes(b"Description,Quantity, quantity,Unit,Rate\nDig,1200,7,HR,10\n", "e.csv")["e"]
+        self.assertEqual((rows[0]["Quantity (column 2)"], rows[0]["quantity (column 3)"]), ("1200", "7"))
+        self.assertEqual(rows[0]["Description"], "Dig")
+        self.assertNotIn("quantity", column_map(list(rows[0])))
+        with self.assertRaisesRegex(InputError, "could not be mapped: e: quantity"):
+            audit({"e": rows})
+        result = audit({"e": rows}, {"e": {"quantity": "Quantity (column 2)"}})
+        self.assertEqual(result["findings"], [])
 
     def test_r009_sees_conflict_across_resource_codes_in_same_activity_and_class(self):
         rows = [

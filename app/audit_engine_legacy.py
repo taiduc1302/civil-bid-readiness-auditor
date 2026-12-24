@@ -172,6 +172,20 @@ def column_map(headers: list[str]) -> dict[str, str]:
     return mapped
 
 
+def distinct_headers(values: list[str]) -> list[str]:
+    """Trimmed header names; a name that occurs more than once carries its column number.
+
+    Rows are read by header name, so a second column of the same name would replace
+    the first without a word. The numbered names match no alias: the reviewer chooses.
+    """
+    headers = [value.strip() for value in values]
+    counts = Counter(normalize_name(header) for header in headers)
+    return [
+        f"{header} (column {position})" if header and counts[normalize_name(header)] > 1 else header
+        for position, header in enumerate(headers, start=1)
+    ]
+
+
 def _detect_header_index(sparse_rows: list[tuple[int, list[str]]]) -> int:
     """Choose a likely table header while retaining first-row fallback for manual mapping."""
     scored: list[tuple[int, int, int, int]] = []
@@ -289,7 +303,7 @@ def parse_xlsx_bytes(data: bytes) -> dict[str, list[dict[str, str]]]:
             if not sparse_rows:
                 continue
             header_index = _detect_header_index(sparse_rows)
-            headers = [item.strip() for item in sparse_rows[header_index][1]]
+            headers = distinct_headers(sparse_rows[header_index][1])
             if not any(headers):
                 continue
             rows: list[dict[str, str]] = []

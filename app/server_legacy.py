@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 from audit_engine import InputError, OPTIONAL_FIELDS, REQUIRED_FIELDS, audit, column_map, findings_csv, management_summary_html, parse_upload
 from finding_review import REVIEW_STATUSES, default_dispositions, findings_review_csv, review_metrics, set_disposition
-from heavybid_adapter import PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT, detect_heavybid_style_export, map_heavybid_style_headers
+from heavybid_adapter import PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT, REPEATED_COLUMN, detect_heavybid_style_export, map_heavybid_style_headers
 from reference_validation import REFERENCE_STATUSES, build_reference_index, canonicalize_export_rows, parse_reference_csv, reference_results_csv, validate_export_rows
 from session_state import expire_sessions as _expire_session_registry, register_session as _register_session, session_scope as _session_scope
 
@@ -112,6 +112,14 @@ def detected_mapping(headers: list[str]) -> tuple[dict[str, str], str | None]:
     return merged, PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT
 
 
+def _unclear_columns_note(headers: list[str]) -> str:
+    """Name the columns that were left for the reviewer to choose."""
+    repeated = [header for header in headers if REPEATED_COLUMN.search(header)]
+    if not repeated:
+        return ""
+    return f"<div class='notice'><strong>Your choice is needed.</strong> These column names occur more than once and were not preselected: {html.escape(', '.join(repeated))}. Map the one that applies.</div>"
+
+
 def mapping_page(token: str, session: dict) -> bytes:
     blocks: list[str] = []
     for sheet, rows in session["sheets"].items():
@@ -127,7 +135,7 @@ def mapping_page(token: str, session: dict) -> bytes:
         preview_rows = "".join("<tr>" + "".join(f"<td>{html.escape(row.get(header, ''))}</td>" for header in headers) + "</tr>" for row in sample_rows)
         include = " checked" if all(detected.get(field) for field in REQUIRED_FIELDS) else ""
         profile_note = "<div class='notice'><strong>Structured resource-export profile recognized.</strong> HeavyBid-style header mapping was preselected using exact supported aliases only. Review or override every mapping before audit.</div>" if profile else ""
-        blocks.append(f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2>{profile_note}<p><label><input type='checkbox' name='include__{quote(sheet, safe='')}' value='1'{include}> Include this sheet in the audit</label></p><p>Map fields marked * for each included sheet. Sheets such as cover pages can remain excluded. Detected columns are preselected and remain editable.</p><div style='display:flex;gap:1rem;flex-wrap:wrap'>{''.join(selects)}</div><h3>Preview (first {len(sample_rows)} rows)</h3><div style='overflow:auto'><table><thead><tr>{preview_head}</tr></thead><tbody>{preview_rows}</tbody></table></div></section>")
+        blocks.append(f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2>{profile_note}{_unclear_columns_note(headers)}<p><label><input type='checkbox' name='include__{quote(sheet, safe='')}' value='1'{include}> Include this sheet in the audit</label></p><p>Map fields marked * for each included sheet. Sheets such as cover pages can remain excluded. Detected columns are preselected and remain editable.</p><div style='display:flex;gap:1rem;flex-wrap:wrap'>{''.join(selects)}</div><h3>Preview (first {len(sample_rows)} rows)</h3><div style='overflow:auto'><table><thead><tr>{preview_head}</tr></thead><tbody>{preview_rows}</tbody></table></div></section>")
     return page("Map columns", f"<form action='/audit' method='post'><input type='hidden' name='token' value='{token}'>{''.join(blocks)}<p><button type='submit'>Run deterministic audit</button> <a href='/'>Cancel</a></p></form>")
 
 

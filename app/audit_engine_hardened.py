@@ -43,7 +43,7 @@ def parse_csv_bytes(data: bytes, name: str = "upload.csv") -> dict[str, list[dic
         raise InputError("CSV has no header row.")
 
     header_index = _legacy._detect_header_index(sparse_rows)
-    headers = [value.strip() for value in sparse_rows[header_index][1]]
+    headers = _legacy.distinct_headers(sparse_rows[header_index][1])
     if not any(headers):
         raise InputError("CSV has no header row.")
 

@@ -42,6 +42,11 @@ class ServerProfileDetectionTests(unittest.TestCase):
         self.assertEqual(mapping["unit"], "Unit")
         self.assertEqual(mapping["rate"], "Rate")
 
+    def test_repeated_columns_are_named_on_a_generic_sheet(self):
+        sheets = parse_upload("e.csv", b"Description,Quantity,Unit,Rate,Amount,Amount\nDig,1,HR,10,10,12\n")
+        body = mapping_page("t", {"sheets": sheets}).decode()
+        self.assertIn("not preselected: Amount (column 5), Amount (column 6)", body)
+
     def test_mapping_page_discloses_preselection_and_manual_override(self):
         body = mapping_page("fixture-token", self.fixture_session())
         self.assertIn(b"Structured resource-export profile recognized", body)
