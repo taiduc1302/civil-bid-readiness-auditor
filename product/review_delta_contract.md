@@ -88,6 +88,7 @@ After ZIP structure checks, `integrity.json` must exactly describe every non-int
 - supported change-type vocabularies only;
 - string-only changed-field lists;
 - the exact v1 field set and value types of the comparison, both package lineages, and every row, anchor, evidence and review object; unknown or missing fields are rejected;
+- known values only: severity, reference status and type, review state, and the authority status `NOT_ESTABLISHED_BY_APP`;
 - lineage identity: a valid package SHA-256, the supported package format/version/integrity version, and `same_*` flags that agree with the two lineages;
 - before/after evidence that belongs to its own anchor;
 - change types and changed-field lists derived again from the before/after evidence with the same rules as the comparator;

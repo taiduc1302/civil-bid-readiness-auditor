@@ -11,7 +11,9 @@ from collections import Counter
 from pathlib import PurePosixPath
 from typing import Any, Iterable
 
+from audit_engine import SEVERITY_WEIGHT
 from finding_review import validate_disposition
+from reference_validation import REFERENCE_STATUSES
 from review_delta import classify_finding_change, classify_metadata_change, classify_reference_change
 from strict_json import load_json_object
 from zip_safety import MEMBER_READ_ERRORS, is_directory_entry
@@ -62,6 +64,13 @@ _REFERENCE_SCHEMA = {
 }
 _METADATA_SCHEMA = {
     "role": str, "filename": str, "revision": str, "size_bytes": int, "sha256": str, "authority_status": str,
+}
+# Fields that hold one of a few values; the review-package verifier refuses any other too.
+_KNOWN_VALUES = {
+    "severity": tuple(SEVERITY_WEIGHT),
+    "status": REFERENCE_STATUSES,
+    "reference_type": ("activity", "resource"),
+    "authority_status": ("NOT_ESTABLISHED_BY_APP",),
 }
 _FINDING_ANCHOR_FIELDS = ("sheet", "row", "rule_id", "field")
 _REFERENCE_ANCHOR_FIELDS = ("reference_type", "sheet", "source_row", "code")
@@ -349,6 +358,9 @@ def _validate_row_evidence(
         if item[side] is None:
             continue
         _require_schema(item[side], schema, f"{label} {side} evidence")
+        for field in schema.keys() & _KNOWN_VALUES.keys():
+            if item[side][field] not in _KNOWN_VALUES[field]:
+                raise ValueError(f"Review Delta comparison {label} {side} evidence has an unsupported {field}: {item[side][field]!r}")
         if any(item[side][field] != value for field, value in anchor.items()):
             raise ValueError(f"Review Delta comparison {label} {side} evidence does not belong to its anchor.")
 

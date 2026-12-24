@@ -146,6 +146,20 @@ class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, words):
                         verify_review_delta_export(self.rewritten(mutate))
 
+    def test_evidence_values_the_app_never_writes_are_refused(self):
+        for rows, field, value in (
+            ("finding_changes", "severity", "Harmless"),
+            ("reference_changes", "status", "APPROVED"),
+            ("reference_metadata_changes", "authority_status", "APPROVED_BY_OWNER"),
+        ):
+            def mutate(comparison):
+                both = [item for item in comparison[rows] if item["before"] and item["after"]]
+                row = min(both, key=lambda item: item["change_type"] != "UNCHANGED")
+                row["before"][field] = row["after"][field] = value
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(ValueError, f"unsupported {field}"):
+                    verify_review_delta_export(self.rewritten(mutate))
+
     def test_changed_rows_cannot_be_relabelled(self):
         def hide(kind, changed_key):
             def mutate(comparison):
