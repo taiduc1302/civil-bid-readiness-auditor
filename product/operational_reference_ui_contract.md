@@ -26,7 +26,7 @@ The user must separately upload a UTF-8 CSV that contains:
 
 Matching is Activity-Code based and case/whitespace normalized only. Duplicate normalized Activity Codes fail closed. At least one operational field must overlap the explicitly mapped source fields and contain an explicit value.
 
-Extra fields, including historical cost/rate columns, are ignored by the operational comparator.
+Extra fields, including historical cost/rate columns, are ignored by the operational comparator. A file with two columns for one field, for example `Crew Code` and `Crew`, is refused.
 
 ## Evidence metadata
 

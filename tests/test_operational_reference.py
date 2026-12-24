@@ -60,9 +60,10 @@ class OperationalReferenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "could not be read"):
             parse_operational_reference_csv(b'activity_code,crew_code\n"EXC,CR-EARTH\nSTM300,CR-PIPE\n')
 
-    def test_two_columns_of_one_name_are_rejected(self):
+    def test_two_columns_for_one_field_are_rejected(self):
         for header in ("Activity Code,Crew Code,Crew Code ", "Activity Code,activity code ,Crew Code",
-                       "Activity Code,Production Rate,production rate"):
+                       "Activity Code,Production Rate,production rate", "activity_code,crew_code,Crew Code",
+                       "Activity Code,Prod Rate,Production Rate"):
             with self.subTest(header=header):
                 with self.assertRaisesRegex(ValueError, "more than one"):
                     parse_operational_reference_csv((header + "\n" + "EXC,C-1,C-2\n").encode())

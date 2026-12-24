@@ -12,7 +12,6 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable
 
 from audit_engine import normalize_name
-from reference_validation import refuse_repeated_columns
 
 
 OPERATIONAL_STATUSES = (
@@ -59,6 +58,17 @@ def _header_map(headers: Iterable[str]) -> dict[str, str]:
     return mapped
 
 
+def _refuse_two_columns_for_one_field(headers: list[str]) -> None:
+    """Refuse a field that two columns claim; one of them would win without a word."""
+    for field, candidates in _OPERATIONAL_HEADERS.items():
+        names = {normalize_name(candidate) for candidate in candidates}
+        claims = [header for header in headers if normalize_name(header) in names]
+        if len(claims) > 1:
+            raise ValueError(
+                f"Operational reference CSV has more than one column for {field}: {', '.join(claims)}. Keep the one that applies."
+            )
+
+
 def parse_operational_reference_csv(data: bytes) -> tuple[list[dict[str, str]], tuple[str, ...]]:
     """Parse explicit Activity/Crew/Production reference evidence without inference.
 
@@ -86,7 +96,7 @@ def parse_operational_reference_csv(data: bytes) -> tuple[list[dict[str, str]], 
         available = tuple(field for field in ("crew_code", "production_rate") if field in mapped)
         if not available:
             raise ValueError("Operational reference CSV must include Crew Code and/or Production Rate.")
-        refuse_repeated_columns(headers, mapped.values())
+        _refuse_two_columns_for_one_field(headers)
         rows: list[dict[str, str]] = []
         explicit_operational_value = False
         for source in reader:
