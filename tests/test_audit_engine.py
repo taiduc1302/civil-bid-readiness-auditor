@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import sys
 import unittest
 import zipfile
@@ -165,6 +166,16 @@ class AuditEngineTests(unittest.TestCase):
         self.assertIn("'=SUM(A1:A2)", exported)
         self.assertIn("does not validate", summary)
         self.assertIn("synthetic.csv", summary)
+
+    def test_bundled_expected_result_describes_the_current_engine(self):
+        root = Path(__file__).resolve().parents[1]
+        expected = json.loads((root / "samples" / "expected_synthetic_result.json").read_text(encoding="utf-8"))
+        sample = root / "samples" / expected["input"]
+        result = audit(parse_upload(sample.name, sample.read_bytes()))
+        self.assertEqual(expected["rows_reviewed"], result["rows_reviewed"])
+        self.assertEqual(expected["score"], result["score"])
+        self.assertEqual(expected["counts"], result["counts"])
+        self.assertEqual(expected["rule_ids_in_order"], [item["rule_id"] for item in result["findings"]])
 
     def test_explicit_blank_mapping_is_not_replaced_by_detection(self):
         rows = {"Rows": [{"Description": "Pipe", "Quantity": "2", "Unit": "EA", "Rate": "10", "Amount": "999"}]}
