@@ -3,8 +3,8 @@
 This module never invents codes or repairs estimate values. It reports whether
 exported Activity/Resource codes are found in a governed reference snapshot and
 whether explicitly supplied units agree after conservative UOM normalization. The
-unit of a row that names a resource belongs to that resource, so it is compared
-with the Resource reference only; the unit of a row without one is the Activity's.
+unit of a row with a Resource Code belongs to that resource, so it is compared with
+the Resource reference only; the unit of a row without one is the Activity's.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ RESOURCE_ROW_MESSAGE = (
 )
 ACTIVITY_MISMATCH_MESSAGE = (
     "Source unit differs from the supplied Activity unit; no conversion was attempted. "
-    "The row names no resource, so its unit was taken as the Activity's."
+    "The row has no Resource Code, so its unit was taken as the Activity's."
 )
 
 
@@ -162,10 +162,9 @@ def validate_export_rows(
             activity_code = row.get("activity", row.get("Activity Code", ""))
             # In a resource row the unit (HR, EA, ...) is the resource's, not its
             # parent Activity's (BCY, M, ...): only the code is checked, and the
-            # message says so. A row that names no resource has its own unit.
-            names_resource = any(
-                _text(row.get(key)) for key in ("resource_code", "Resource Code", "resource_type", "Resource Type")
-            )
+            # message says so. A type alone does not make a resource row: exports of
+            # Activities have a Cost Type too, and their units must be compared.
+            names_resource = any(_text(row.get(key)) for key in ("resource_code", "Resource Code"))
             check = validate_code(activity_code, "" if names_resource else unit, activity_reference)
             if names_resource and check["status"] == "MATCH":
                 check["message"] = RESOURCE_ROW_MESSAGE

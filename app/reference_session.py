@@ -18,6 +18,7 @@ from operational_reference import (
 from reference_metadata import build_reference_metadata
 from reference_validation import (
     REFERENCE_STATUSES,
+    RESOURCE_ROW_MESSAGE,
     build_reference_index,
     canonicalize_export_rows,
     parse_reference_csv,
@@ -402,10 +403,17 @@ def reference_panel(
 
     counts = Counter(item["status"] for item in results)
     summary = " | ".join(f"{status}: {counts.get(status, 0)}" for status in REFERENCE_STATUSES)
+    code_only = sum(item["message"] == RESOURCE_ROW_MESSAGE for item in results)
+    # The default view hides these checks, because their status is MATCH.
+    code_only_html = (
+        f"<p>Activity checks without a unit comparison: {code_only}. These rows have a Resource Code, so their unit "
+        "belongs to that resource. All checks and the CSV show them.</p>"
+    ) if code_only else ""
     rows = _reference_rows(groups)
     controls = _reference_controls(token, results, view, preserve, len(filtered))
     regular_html = f"""<section class='card'><h2>Governed reference validation</h2>
 <p><strong>Results:</strong> {html.escape(summary)}</p>
+{code_only_html}
 <p>Checks use only the explicitly uploaded reference files for this temporary session. A match and a recorded hash do not establish authority or HeavyBid import approval.</p>
 {metadata_html}
 {controls}

@@ -155,21 +155,22 @@ class GovernedReferenceValidationTests(unittest.TestCase):
         rows = {
             "no resource column in the export": {"activity": "EXC", "unit": "HR"},
             "resource columns, both blank in this row": {"activity": "EXC", "unit": "HR", "resource_code": "", "resource_type": " "},
+            "a type alone names no resource": {"activity": "EXC", "unit": "HR", "resource_type": "Subcontract"},
             "source header names": {"Activity Code": "EXC", "Unit": "HR"},
         }
         for case, row in rows.items():
             with self.subTest(case=case):
                 check = validate_export_rows([row], activity, None)[0]
                 self.assertEqual((check["status"], check["reference_unit"]), ("UNIT_MISMATCH", "BCY"))
-                self.assertIn("names no resource", check["message"])
+                self.assertIn("has no Resource Code", check["message"])
         same = validate_export_rows([{"activity": "EXC", "unit": "BCY"}], activity, None)[0]
         self.assertEqual((same["status"], same["message"]), ("MATCH", "Exact governed reference match."))
         blank = validate_export_rows([{"activity": "EXC", "unit": ""}], activity, None)[0]
         self.assertIn("not compared because the export row has no unit", blank["message"])
 
-    def test_either_resource_field_marks_a_resource_row(self):
+    def test_a_resource_code_marks_a_resource_row(self):
         activity = build_reference_index([{"activity_code": "EXC", "unit": "BCY"}], "activity_code")
-        for field in ("resource_code", "resource_type", "Resource Code", "Resource Type"):
+        for field in ("resource_code", "Resource Code"):
             with self.subTest(field=field):
                 check = validate_export_rows([{"activity": "EXC", "unit": "HR", field: "EQ-1"}], activity, None)[0]
                 self.assertEqual(check["status"], "MATCH")

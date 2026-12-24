@@ -4,12 +4,14 @@ This layer checks exported Activity and Resource codes against an explicitly sup
 
 ## What it can report
 
-- `MATCH` — exact code exists. The supplied UOM is also compatible after conservative spelling normalization, unless the message says that the unit was not compared: the reference or the export row has no unit, or an Activity check met a row that names a resource.
+- `MATCH` — exact code exists. The supplied UOM is also compatible after conservative spelling normalization, unless the message says that the unit was not compared: the reference or the export row has no unit, or an Activity check met a row with a Resource Code.
 - `UNIT_MISMATCH` — exact code exists but supplied UOM differs; no conversion is attempted.
 - `NO_MATCH` — supplied code is absent from the governed reference snapshot.
 - `NOT_CHECKED` — no source code was supplied.
 
-The unit in a row that names a resource (a Resource Code or a Resource Type) belongs to that resource, for example `HR` for an excavator, not to its parent Activity, for example `BCY`. The validator does not compare it with the Activity reference unit, and the Activity check states that. A row without a resource, as in an export that holds only Activities, has its unit compared with the Activity reference unit.
+The unit in a row with a Resource Code belongs to that resource, for example `HR` for an excavator, not to its parent Activity, for example `BCY`. The validator does not compare it with the Activity reference unit. The message of the check states that, and the results page counts these checks, because the default view shows exceptions only.
+
+A row without a Resource Code, as in an export that holds only Activities, has its unit compared with the Activity reference unit. A Resource Type alone (`Labor`, `Subcontract`) does not change that, because exports of Activities have such a column too. An export that lists resources without codes therefore gets unit mismatches for them; the message says that the row has no Resource Code.
 
 ## Governance rules
 

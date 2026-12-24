@@ -14,7 +14,9 @@ from urllib.parse import parse_qs, urlencode, urlparse
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
-from server import Handler, ThreadingHTTPServer
+from audit_engine import parse_upload
+from reference_session import reference_panel, validate_reference_submission
+from server import Handler, ThreadingHTTPServer, detected_mapping
 
 
 class ServerReferenceViewTests(unittest.TestCase):
@@ -115,6 +117,31 @@ class ServerReferenceViewTests(unittest.TestCase):
         self.assertIn(b"value='NO_MATCH' selected", filtered)
         self.assertIn(b"<td class='NO_MATCH'>", filtered)
         self.assertNotIn(b"<td class='UNIT_MISMATCH'>", filtered)
+
+    def reference_page(self, estimate: bytes, activity_reference: bytes) -> bytes:
+        """Audit an estimate with the columns the app detects, then check it against Activity codes."""
+        sheets = parse_upload("estimate.csv", estimate)
+        rows = sheets["estimate"]
+        mapping, _ = detected_mapping([header for header in rows[0] if not header.startswith("__")])
+        session = {"result": {}, "audit_sheets": sheets, "mappings": {"estimate": mapping}}
+        session.update(validate_reference_submission(session, {"activity_reference": ("ref.csv", activity_reference)}, {}))
+        return reference_panel("token", session).encode()
+
+    def test_cost_type_column_does_not_hide_an_activity_unit_mismatch(self):
+        page = self.reference_page(
+            b"Activity Code,Cost Type,Description,Quantity,Unit,Rate\nEXC,Subcontract,Common excavation,1200,HR,12.5\n",
+            b"activity_code,unit\nEXC,BCY\n",
+        )
+        self.assertIn(b"<td class='UNIT_MISMATCH'>", page)
+        self.assertNotIn(b"Activity checks without a unit comparison", page)
+
+    def test_default_view_says_how_many_units_were_not_compared(self):
+        page = self.reference_page(
+            b"Activity Code,Resource Code,Description,Quantity,Unit,Rate\nEXC,EQ-1,Excavator,8,HR,185\nEXC,,Excavation,9,BCY,12\n",
+            b"activity_code,unit\nEXC,BCY\n",
+        )
+        self.assertNotIn(b"<td class='MATCH'>", page)
+        self.assertIn(b"Activity checks without a unit comparison: 1.", page)
 
     def test_replacing_a_reference_keeps_both_views(self):
         token, _ = self.audited_with_resource_reference()
