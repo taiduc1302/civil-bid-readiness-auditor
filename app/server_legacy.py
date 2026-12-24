@@ -173,11 +173,12 @@ def _take_in_unread_upload(connection: socket.socket) -> None:
     deadline = time.monotonic() + UNREAD_UPLOAD_SECONDS
     try:
         connection.shutdown(socket.SHUT_WR)  # the answer is complete
-        connection.settimeout(1)
-        while time.monotonic() < deadline and connection.recv(65_536):
-            pass
+        while (left := deadline - time.monotonic()) > 0:
+            connection.settimeout(left)  # a slow upload may pause
+            if not connection.recv(65_536):
+                break
     except OSError:
-        pass  # the browser is gone, or it sends nothing more
+        pass  # the browser is gone, or the time is over
 
 
 class Handler(BaseHTTPRequestHandler):

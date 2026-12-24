@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import http.client
 import re
+import socket
 import sys
 import threading
 import time
@@ -108,6 +109,16 @@ class ServerTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 headers = {"Content-Type": "text/plain", "Content-Length": str(len(payload)), **origin}
                 self.assertEqual(self.request("POST", "/prepare", payload, headers)[0], expected)
+
+    def test_answer_reaches_a_client_that_pauses_during_the_upload(self):
+        head = f"POST /prepare HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nContent-Type: text/plain\r\nContent-Length: 2000000\r\n\r\n"
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as client:
+            client.sendall(head.encode() + b"x" * 1_000_000)
+            time.sleep(1.3)
+            client.sendall(b"x" * 500_000)
+            time.sleep(0.2)
+            client.sendall(b"x" * 500_000)
+            self.assertIn(b" 400 ", client.recv(100))
 
     def test_loopback_authority_and_origin_validation(self):
         self.assertTrue(_loopback_authority("localhost"))
