@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from typing import Any, Iterable
 
 from audit_engine import normalize_name, normalize_unit
@@ -26,6 +27,8 @@ ACTIVITY_MISMATCH_MESSAGE = (
     "Source unit differs from the supplied Activity unit; no conversion was attempted. "
     "The row has no Resource Code, so its unit was taken as the Activity's."
 )
+# What people, databases and spreadsheets write where there is no code (#REF!, Err:502).
+_PLACEHOLDER = re.compile(r"\W*(n[/.]a|null)\W*|#\S+[!?]|err:\d+")
 
 
 def refuse_repeated_columns(headers: Iterable[str], used: Iterable[str]) -> None:
@@ -80,10 +83,16 @@ def _text(value: Any) -> str:
     return "" if value is None else str(value).strip()
 
 
-def _is_code(value: Any) -> bool:
-    """False for a blank and for a placeholder: N/A, or signs without a letter or digit."""
-    text = _text(value)
-    return any(char.isalnum() for char in text) and "".join(text.casefold().split()).lstrip("#") != "n/a"
+def _is_code(value: Any, reference_index: dict[str, dict[str, str]] | None = None) -> bool:
+    """False for a blank, a placeholder, and signs without a letter or digit.
+
+    Excel writes 0 for a link to an empty cell, so 0 is a code only if the supplied
+    reference lists it.
+    """
+    text = normalize_name(_text(value))
+    if re.fullmatch(r"0([.,]0+)?", text):
+        return text in (reference_index or {})
+    return any(char.isalnum() for char in text) and not _PLACEHOLDER.fullmatch(text.replace(" ", ""))
 
 
 def build_reference_index(rows: Iterable[dict[str, Any]], code_field: str, unit_field: str = "unit") -> dict[str, dict[str, str]]:
@@ -110,8 +119,8 @@ def validate_code(code: Any, unit: Any, reference_index: dict[str, dict[str, str
     """Validate one exported code against a governed exact-code reference."""
     raw_code = _text(code)
     raw_unit = _text(unit)
-    if not _is_code(raw_code):
-        message = "No source code supplied; the entry is a placeholder, not a code." if raw_code else "No source code supplied."
+    if not _is_code(raw_code, reference_index):
+        message = "No source code supplied; the entry is a placeholder or a spreadsheet error, not a code." if raw_code else "No source code supplied."
         return {"status": "NOT_CHECKED", "code": raw_code, "reference_code": "", "reference_unit": "", "message": message}
 
     reference = reference_index.get(normalize_name(raw_code))
@@ -173,7 +182,7 @@ def validate_export_rows(
             # parent Activity's (BCY, M, ...): only the code is checked, and the
             # message says so. A type alone does not make a resource row: exports of
             # Activities have a Cost Type too, and their units must be compared.
-            names_resource = any(_is_code(row.get(key)) for key in ("resource_code", "Resource Code"))
+            names_resource = any(_is_code(row.get(key), resource_reference) for key in ("resource_code", "Resource Code"))
             check = validate_code(activity_code, "" if names_resource else unit, activity_reference)
             if names_resource and check["status"] == "MATCH":
                 check["message"] = RESOURCE_ROW_MESSAGE

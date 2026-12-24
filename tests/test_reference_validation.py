@@ -182,19 +182,30 @@ class GovernedReferenceValidationTests(unittest.TestCase):
         return validate_export_rows([{"activity": "EXC", "unit": "HR", "resource_code": entry}], activity, resource)
 
     def test_a_placeholder_is_no_code_in_both_checks(self):
-        for entry in ("N/A", "n / a", "#N/A", "-", "--", "?"):
+        for entry in (
+            "N/A", "n / a", "#N/A", "-", "--", "?", "N.A.", "n.a", "(N/A)", "[N/A]", "NULL", "(null)",
+            "#REF!", "#NAME?", "#VALUE!", "#DIV/0!", "#NULL!", "#NUM!", "Err:502",
+            "0", "0.0", "0.00", "0,00", 0,  # Excel writes 0 for a link to an empty cell
+        ):
             with self.subTest(entry=entry):
                 of_activity, of_resource = self.checks_of_a_resource_entry(entry)
                 self.assertEqual(of_activity["status"], "UNIT_MISMATCH")
-                self.assertEqual((of_resource["status"], of_resource["code"]), ("NOT_CHECKED", entry))
+                self.assertEqual((of_resource["status"], of_resource["code"]), ("NOT_CHECKED", str(entry)))
                 self.assertIn("placeholder", of_resource["message"])
                 as_activity = validate_code(entry, "HR", build_reference_index([{"activity_code": "EXC", "unit": "BCY"}], "activity_code"))
                 self.assertEqual(as_activity["status"], "NOT_CHECKED")
 
     def test_an_entry_that_can_be_a_real_code_is_one(self):
-        for entry in ("NA", "0"):
+        for entry in ("NA", "NONE", "TBD", "10", "000", "0-1", "#10", "N/A-1", "NULL-1", "ERR"):
             with self.subTest(entry=entry):
                 self.assertEqual([item["status"] for item in self.checks_of_a_resource_entry(entry)], ["MATCH", "NO_MATCH"])
+
+    def test_zero_is_a_code_where_the_supplied_reference_lists_it(self):
+        activity = build_reference_index([{"activity_code": "EXC", "unit": "BCY"}], "activity_code")
+        resource = build_reference_index([{"resource_code": "0", "unit": "HR"}], "resource_code")
+        checks = validate_export_rows([{"activity": "EXC", "unit": "HR", "resource_code": "0"}], activity, resource)
+        self.assertEqual([item["status"] for item in checks], ["MATCH", "MATCH"])
+        self.assertIn("belongs to the resource", checks[0]["message"])
 
     def test_bundled_demo_has_no_activity_unit_mismatch(self):
         activity = build_reference_index(self.read_csv("synthetic_activity_reference.csv"), "activity_code")
