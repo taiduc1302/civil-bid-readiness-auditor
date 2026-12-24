@@ -73,6 +73,12 @@ def parse_reference_multipart(message: Any) -> tuple[dict[str, tuple[str, bytes]
     return uploads, revisions
 
 
+def _audited_mappings(session: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Mappings of the sheets that were audited; a workbook may hold excluded ones."""
+    audited = session.get("audit_sheets", {})
+    return {sheet: mapping for sheet, mapping in session.get("mappings", {}).items() if sheet in audited}
+
+
 def validate_reference_submission(
     session: dict[str, Any],
     uploads: dict[str, tuple[str, bytes]],
@@ -86,7 +92,7 @@ def validate_reference_submission(
         raise InputError("This temporary audit session expired. Upload the estimate again.")
 
     revisions = revisions or {}
-    mappings = session.get("mappings", {})
+    mappings = _audited_mappings(session)
     activity_index = resource_index = None
     sources: list[str] = []
     metadata: list[dict[str, Any]] = []
@@ -122,7 +128,7 @@ def validate_reference_submission(
 
 def _source_operational_fields(session: dict[str, Any]) -> tuple[str, ...]:
     fields: set[str] = set()
-    for mapping in session.get("mappings", {}).values():
+    for mapping in _audited_mappings(session).values():
         if not mapping.get("activity"):
             continue
         fields.update(field for field in _OPERATIONAL_FIELDS if mapping.get(field))
@@ -141,7 +147,7 @@ def validate_operational_submission(
     if Path(name).suffix.casefold() != ".csv":
         raise InputError("Operational Activity reference must be a CSV file.")
 
-    mappings = session.get("mappings", {})
+    mappings = _audited_mappings(session)
     source_fields = set(_source_operational_fields(session))
     if not source_fields:
         raise InputError(

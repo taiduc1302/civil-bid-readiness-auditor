@@ -33,7 +33,7 @@ def parse_reference_csv(data: bytes, code_field: str) -> list[dict[str, str]]:
     except UnicodeDecodeError as exc:
         raise ValueError("Reference CSV must be UTF-8 encoded.") from exc
     try:
-        reader = csv.DictReader(io.StringIO(text))
+        reader = csv.DictReader(io.StringIO(text), strict=True)
         headers = [str(header or "").strip() for header in (reader.fieldnames or [])]
         # Rows must be read under the same trimmed names that are matched below.
         reader.fieldnames = headers
@@ -60,11 +60,16 @@ def parse_reference_csv(data: bytes, code_field: str) -> list[dict[str, str]]:
     return rows
 
 
+def _text(value: Any) -> str:
+    """Text of a cell; only None is missing, so the code 0 stays a code."""
+    return "" if value is None else str(value).strip()
+
+
 def build_reference_index(rows: Iterable[dict[str, Any]], code_field: str, unit_field: str = "unit") -> dict[str, dict[str, str]]:
     """Build a normalized exact-code index from an explicit reference snapshot."""
     index: dict[str, dict[str, str]] = {}
     for row in rows:
-        raw_code = str(row.get(code_field, "") or "").strip()
+        raw_code = _text(row.get(code_field))
         if not raw_code:
             continue
         key = normalize_name(raw_code)
@@ -82,8 +87,8 @@ def build_reference_index(rows: Iterable[dict[str, Any]], code_field: str, unit_
 
 def validate_code(code: Any, unit: Any, reference_index: dict[str, dict[str, str]]) -> dict[str, str]:
     """Validate one exported code against a governed exact-code reference."""
-    raw_code = str(code or "").strip()
-    raw_unit = str(unit or "").strip()
+    raw_code = _text(code)
+    raw_unit = _text(unit)
     if not raw_code:
         return {"status": "NOT_CHECKED", "code": "", "reference_code": "", "reference_unit": "", "message": "No source code supplied."}
 
@@ -101,12 +106,16 @@ def validate_code(code: Any, unit: Any, reference_index: dict[str, dict[str, str
             "message": "Source unit differs from the supplied reference unit; no conversion was attempted.",
         }
 
+    message = "Exact governed reference match."
+    if not ref_unit or not raw_unit:
+        missing = "the reference" if not ref_unit else "the export row"
+        message = f"Exact governed reference code match; the unit was not compared because {missing} has no unit."
     return {
         "status": "MATCH",
         "code": raw_code,
         "reference_code": reference["code"],
         "reference_unit": ref_unit,
-        "message": "Exact governed reference match.",
+        "message": message,
     }
 
 

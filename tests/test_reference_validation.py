@@ -92,6 +92,22 @@ class GovernedReferenceValidationTests(unittest.TestCase):
         self.assertEqual(rows, [{"activity_code": "EXC", "description": "Common excavation", "unit": "BCY"}])
         self.assertIn("exc", build_reference_index(rows, "activity_code"))
 
+    def test_reference_csv_with_an_open_quote_is_rejected(self):
+        data = b'resource_code,unit\n"EQ-1,HR\nEQ-2,EA\n'
+        with self.assertRaisesRegex(ValueError, "could not be read"):
+            parse_reference_csv(data, "resource_code")
+
+    def test_match_says_when_the_unit_could_not_be_compared(self):
+        index = build_reference_index([{"resource_code": "EQ-1", "unit": ""}, {"resource_code": "EQ-2", "unit": "HR"}], "resource_code")
+        self.assertIn("unit was not compared because the reference has no unit", validate_code("EQ-1", "HR", index)["message"])
+        self.assertIn("unit was not compared because the export row has no unit", validate_code("EQ-2", "", index)["message"])
+        self.assertNotIn("not compared", validate_code("EQ-2", "HR", index)["message"])
+
+    def test_numeric_zero_is_a_code_not_a_blank(self):
+        index = build_reference_index([{"resource_code": 0, "unit": "EA"}], "resource_code")
+        self.assertEqual(validate_code(0, "EA", index)["status"], "MATCH")
+        self.assertEqual(validate_code(None, "EA", index)["status"], "NOT_CHECKED")
+
     def test_reference_csv_rejects_blank_and_header_only_files(self):
         with self.assertRaisesRegex(ValueError, "blank"):
             parse_reference_csv(b"", "activity_code")

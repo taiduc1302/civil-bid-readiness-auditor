@@ -75,7 +75,7 @@ def parse_operational_reference_csv(data: bytes) -> tuple[list[dict[str, str]], 
     except UnicodeDecodeError as exc:
         raise ValueError("Operational reference CSV must be UTF-8 encoded.") from exc
     try:
-        reader = csv.DictReader(io.StringIO(text))
+        reader = csv.DictReader(io.StringIO(text), strict=True)
         headers = [str(header or "").strip() for header in (reader.fieldnames or [])]
         # Rows must be read under the same trimmed names that are matched below.
         reader.fieldnames = headers

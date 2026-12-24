@@ -56,6 +56,10 @@ class OperationalReferenceTests(unittest.TestCase):
                 self.assertEqual(result["status"], "INVALID_PRODUCTION_RATE")
                 self.assertEqual(result["production_rate"], value)
 
+    def test_open_quote_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "could not be read"):
+            parse_operational_reference_csv(b'activity_code,crew_code\n"EXC,CR-EARTH\nSTM300,CR-PIPE\n')
+
     def test_spaces_around_header_names_are_accepted(self):
         rows, available = parse_operational_reference_csv(
             b"Activity Code , Crew Code, Production Rate\nEXC,CR-EARTH,12\n"
