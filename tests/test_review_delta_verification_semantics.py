@@ -261,6 +261,13 @@ class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
             with self.subTest(unit=unit):
                 self.assertTrue(verify_review_delta_export(self.rewritten(an_earlier_version_read_another_unit))["valid"])
 
+        def an_earlier_version_lost_the_apostrophe_of_a_code(comparison):  # -5 is not listed, '-5 is
+            self.use_one_reference_file(comparison)
+            self.set_reference_check(comparison, "M-1", before={"code": "-5"}, after={"code": "-5", "reference_code": "-5"})
+            next(item for item in comparison["reference_changes"] if item["anchor"]["code"] == "M-1")["anchor"]["code"] = "-5"
+
+        self.assertTrue(verify_review_delta_export(self.rewritten(an_earlier_version_lost_the_apostrophe_of_a_code))["valid"])
+
     def test_one_reference_file_has_one_size_in_both_roles(self):
         def use_the_file_for_activities_too(size_change):
             def mutate(comparison):

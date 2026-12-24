@@ -13,6 +13,7 @@ from typing import Any, Iterable
 
 from archived_review import ARCHIVED_REVIEW_SESSION_MODE, UNSPECIFIED_SESSION_MODE
 from audit_engine import RULE_SEVERITY, SEVERITY_WEIGHT, normalize_name
+from csv_text import guard_csv_text
 from finding_review import validate_disposition
 from reference_validation import REFERENCE_STATUSES
 from review_delta import classify_finding_change, classify_metadata_change, classify_reference_change
@@ -493,11 +494,13 @@ def _validate_reference_files(result: dict[str, Any]) -> None:
             check = item[side]
             if check is None or check["status"] == "NOT_CHECKED":
                 continue
+            # Earlier versions lost an apostrophe before a formula sign: '-5 and -5 look alike in their packages.
+            if guard_csv_text(check["code"]) != check["code"]:
+                continue
             role = check["reference_type"]
             # Without metadata the file is unknown, and only checks of one side can be compared.
             code = (role, files.get((role, side), side), normalize_name(check["code"]))
-            # Earlier versions read a unit column with spaces around its name as blank, and
-            # lost an apostrophe before a formula sign.
+            # They also read a unit column with spaces around its name as blank.
             unit = check["reference_unit"].lstrip("'")
             for field, answer in (("code", check["reference_code"]), ("unit", unit)):
                 if (answer or field == "code") and said.setdefault((*code, field), answer) != answer:
