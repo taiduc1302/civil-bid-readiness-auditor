@@ -10,6 +10,7 @@ from email.parser import BytesParser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Iterable
 from urllib.parse import parse_qs, quote, urlparse
 
 from audit_engine import FALLBACK_DESCRIPTION_NAMES, InputError, OPTIONAL_FIELDS, REQUIRED_FIELDS, audit, column_map, findings_csv, management_summary_html, normalize_name, parse_upload, unclear_columns
@@ -123,15 +124,29 @@ def detected_mapping(headers: list[str]) -> tuple[dict[str, str], str | None]:
     )
 
 
-def _unclear_columns_note(headers: list[str]) -> str:
-    """Name the columns that were left for the reviewer to choose."""
+def _headers(rows: list[dict[str, str]]) -> list[str]:
+    return [header for header in rows[0] if not header.startswith("__")]
+
+
+def _left_to_choose(headers: list[str], mapping: dict[str, str]) -> dict[str, list[str]]:
+    """The fields of ``_fields_to_choose`` that the mapping leaves open."""
+    return {field: names for field, names in _fields_to_choose(headers).items() if not mapping.get(field)}
+
+
+def _is_mapped(headers: list[str], mapping: dict[str, str]) -> bool:
+    """Every required field has a column, and nothing is left for the reviewer to choose."""
+    return all(mapping.get(field) for field in REQUIRED_FIELDS) and not _left_to_choose(headers, mapping)
+
+
+def _unclear_columns_note(headers: list[str], mapping: dict[str, str]) -> str:
+    """Name the columns that are left for the reviewer to choose."""
     note = ""
-    unclear = _fields_to_choose(headers)
+    unclear = _left_to_choose(headers, mapping)
     if unclear:
         fields = "; ".join(f"{field}: {', '.join(names)}" for field, names in unclear.items())
         note = f"<div class='notice'><strong>Your choice is needed.</strong> More than one column fits a field, so none was preselected and the sheet is not included yet. {html.escape(fields)}. Map the one that applies, then include the sheet.</div>"
     named = {header for names in unclear.values() for header in names}
-    left_open = {header for names in unclear_columns(headers).values() for header in names}
+    left_open = {header for field, names in unclear_columns(headers).items() if not mapping.get(field) for header in names}
     repeated = [header for header in headers if header in left_open - named]
     if repeated:
         note += f"<div class='notice'><strong>Your choice is needed.</strong> These column names occur more than once and were not preselected: {html.escape(', '.join(repeated))}. Map the one that applies.</div>"
@@ -144,37 +159,42 @@ def _sheet_without_a_tick(sheets: dict[str, list[dict[str, str]]], mappings: dic
     With several sheets the boxes decide. A field that several columns fit needs the
     reviewer as well: the mapping page says that such a sheet is not included yet.
     """
-    still_open = []
-    for sheet, rows in sheets.items():
-        headers = [header for header in rows[0] if not header.startswith("__")]
-        still_open += [f"sheet {sheet}, {field}: {', '.join(names)}" for field, names in _fields_to_choose(headers).items() if not mappings[sheet].get(field)]
-    if len(sheets) == 1 and not still_open and all(mapping.get(field) for mapping in mappings.values() for field in REQUIRED_FIELDS):
+    mapped = [sheet for sheet, rows in sheets.items() if _is_mapped(_headers(rows), mappings[sheet])]
+    if len(sheets) == 1 and mapped:
         return dict(sheets)
-    message = "Select at least one sheet with all required mappings."
-    if still_open:
-        message += f" More than one column fits a field, and none was chosen: {'; '.join(still_open)}. Go back, map the one that applies, then tick 'Include this sheet in the audit'."
-    raise InputError(message)
+    if mapped:
+        # The mapping page that shows this message ticks these sheets.
+        raise InputError(f"Select at least one sheet: none was ticked. Ticked now, because all required fields are mapped: {', '.join(mapped)}. Check the boxes, then run the audit again.")
+    still_open = "; ".join(
+        f"sheet {sheet}, {field}: {', '.join(names)}"
+        for sheet, rows in sheets.items() for field, names in _left_to_choose(_headers(rows), mappings[sheet]).items()
+    )
+    todo = f"More than one column fits a field, and none was chosen: {still_open}. Map the one that applies" if still_open else "Map its fields marked *"
+    raise InputError(f"Select at least one sheet with all required mappings. {todo}, then tick 'Include this sheet in the audit'.")
 
 
-def mapping_page(token: str, session: dict) -> bytes:
+def mapping_page(token: str, session: dict, message: str = "", submitted: dict[str, dict[str, str]] | None = None, ticked: Iterable[str] = ()) -> bytes:
+    """Ask for the column mapping; after a refused audit with its message, mappings and ticks."""
+    alert = f"<div class='error'>{html.escape(message)}</div>" if message else ""
     blocks: list[str] = []
     for sheet, rows in session["sheets"].items():
-        headers = [header for header in rows[0] if not header.startswith("__")]
+        headers = _headers(rows)
         detected, profile = detected_mapping(headers)
+        mapping = detected if submitted is None else submitted[sheet]
         selects: list[str] = []
         for field in (*REQUIRED_FIELDS, *OPTIONAL_FIELDS):
             options = ["<option value=''>— not mapped —</option>"]
-            options += [f"<option value='{html.escape(header, quote=True)}'{' selected' if detected.get(field) == header else ''}>{html.escape(header)}</option>" for header in headers]
+            options += [f"<option value='{html.escape(header, quote=True)}'{' selected' if mapping.get(field) == header else ''}>{html.escape(header)}</option>" for header in headers]
             selects.append(f"<label>{html.escape(field)}{' *' if field in REQUIRED_FIELDS else ''}<br><select name='map__{quote(sheet, safe='')}__{field}'>{''.join(options)}</select></label>")
         sample_rows = rows[:3]
         preview_head = "".join(f"<th>{html.escape(header)}</th>" for header in headers)
         preview_rows = "".join("<tr>" + "".join(f"<td>{html.escape(row.get(header, ''))}</td>" for header in headers) + "</tr>" for row in sample_rows)
-        include = " checked" if all(detected.get(field) for field in REQUIRED_FIELDS) and not _fields_to_choose(headers) else ""
+        include = " checked" if (sheet in ticked if ticked else _is_mapped(headers, mapping)) else ""
         profile_note = "<div class='notice'><strong>Structured resource-export profile recognized.</strong> HeavyBid-style header mapping was preselected using exact supported aliases only. Review or override every mapping before audit.</div>" if profile else ""
         stand_in = detected.get("description", "")
-        description_note = f"<div class='notice'><strong>Check the description.</strong> No column is named Description, so {html.escape(stand_in)} was preselected for it. If it holds item numbers, map the column that describes the work.</div>" if normalize_name(stand_in) in FALLBACK_DESCRIPTION_NAMES else ""
-        blocks.append(f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2>{profile_note}{description_note}{_unclear_columns_note(headers)}<p><label><input type='checkbox' name='include__{quote(sheet, safe='')}' value='1'{include}> Include this sheet in the audit</label></p><p>Map fields marked * for each included sheet. Sheets such as cover pages can remain excluded. Detected columns are preselected and remain editable.</p><div style='display:flex;gap:1rem;flex-wrap:wrap'>{''.join(selects)}</div><h3>Preview (first {len(sample_rows)} rows)</h3><div style='overflow:auto'><table><thead><tr>{preview_head}</tr></thead><tbody>{preview_rows}</tbody></table></div></section>")
-    return page("Map columns", f"<form action='/audit' method='post'><input type='hidden' name='token' value='{token}'>{''.join(blocks)}<p><button type='submit'>Run deterministic audit</button> <a href='/'>Cancel</a></p></form>")
+        description_note = f"<div class='notice'><strong>Check the description.</strong> No column is named Description, so {html.escape(stand_in)} was preselected for it. If it holds item numbers, map the column that describes the work.</div>" if normalize_name(stand_in) in FALLBACK_DESCRIPTION_NAMES and mapping.get("description") == stand_in else ""
+        blocks.append(f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2>{profile_note}{description_note}{_unclear_columns_note(headers, mapping)}<p><label><input type='checkbox' name='include__{quote(sheet, safe='')}' value='1'{include}> Include this sheet in the audit</label></p><p>Map fields marked * for each included sheet. Sheets such as cover pages can remain excluded. Detected columns are preselected and remain editable.</p><div style='display:flex;gap:1rem;flex-wrap:wrap'>{''.join(selects)}</div><h3>Preview (first {len(sample_rows)} rows)</h3><div style='overflow:auto'><table><thead><tr>{preview_head}</tr></thead><tbody>{preview_rows}</tbody></table></div></section>")
+    return page("Map columns", f"{alert}<form action='/audit' method='post'><input type='hidden' name='token' value='{token}'>{''.join(blocks)}<p><button type='submit'>Run deterministic audit</button> <a href='/'>Cancel</a></p></form>")
 
 
 def _review_row(finding: dict, state: dict[str, str]) -> str:
@@ -316,9 +336,16 @@ class Handler(BaseHTTPRequestHandler):
                         mappings[sheet] = {field: value for field, value in choices[sheet].items() if value}
                         if form.get(f"include__{encoded}", [""])[0] == "1":
                             selected[sheet] = rows
-                    if not selected:
-                        selected = _sheet_without_a_tick(session["sheets"], mappings)
-                    session["result"] = audit(selected, choices)
+                    try:
+                        if not selected:
+                            selected = _sheet_without_a_tick(session["sheets"], mappings)
+                        result = audit(selected, choices)
+                    except InputError as exc:
+                        if not session["sheets"]:
+                            raise  # an archived review has no columns to map
+                        self.send_html(mapping_page(token, session, str(exc), mappings, selected), HTTPStatus.BAD_REQUEST)
+                        return
+                    session["result"] = result
                     session["audit_sheets"] = selected
                     session["mappings"] = mappings
                     session["dispositions"] = default_dispositions(session["result"])

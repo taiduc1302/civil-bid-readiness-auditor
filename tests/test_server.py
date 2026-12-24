@@ -199,7 +199,11 @@ class ServerTests(unittest.TestCase):
         boundary = "----mapping-form"
         payload = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"estimate\"; filename=\"e.csv\"\r\nContent-Type: text/csv\r\n\r\n{text}\r\n--{boundary}--\r\n").encode()
         headers = {"Content-Type": f'multipart/form-data; boundary="{boundary}"', "Content-Length": str(len(payload))}
-        page = html.unescape(self.request("POST", "/prepare", payload, headers)[2].decode())
+        return self.untouched(html.unescape(self.request("POST", "/prepare", payload, headers)[2].decode()))
+
+    @staticmethod
+    def untouched(page):
+        """What a browser submits from a mapping page on which nothing was changed."""
         fields = {"token": re.search(r"name='token' value='([^']+)'", page).group(1)}
         for name, options in re.findall(r"<select name='(map__[^']+)'>(.*?)</select>", page, re.S):
             selected = re.search(r"<option value='([^']*)' selected>", options)
@@ -245,6 +249,45 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn("result", SESSIONS[token])
         self.assertEqual(self.run_audit({**fields, "include__Estimate": "1"})[0], 200)
         self.assertEqual(SESSIONS[token]["result"]["sheets_reviewed"], ["Estimate"])
+
+    def test_a_refused_audit_brings_the_mapping_page_back_with_the_choices(self):
+        cover = {"Example Road": "Tender", "__source_row": "2"}
+        row = {"Description": "Pipe", "Quantity": "2", "Unit": "EA", "Unit Cost": "10", "Amount": "99", "__source_row": "2"}
+        token = "refused-audit-test"
+        SESSIONS[token] = {"filename": "book.xlsx", "created": time.monotonic(), "sheets": {"Cover": [cover], "Estimate": [row]}}
+        # No sheet is preselected, because the app does not know "Unit Cost". The reviewer maps it,
+        # switches the amount off and overlooks the box.
+        chosen = {"description": "Description", "quantity": "Quantity", "unit": "Unit", "rate": "Unit Cost", "amount": ""}
+        status, body = self.run_audit({"token": token, **{f"map__Estimate__{field}": column for field, column in chosen.items()}})
+        self.assertEqual(status, 400)
+        self.assertIn("Select at least one sheet", body)
+        self.assertIn("<form action='/audit'", body)
+        again = self.untouched(body)
+        self.assertEqual({field: again[f"map__Estimate__{field}"] for field in chosen}, chosen)
+        self.assertEqual([name for name in again if name.startswith("include__")], ["include__Estimate"])
+        self.assertEqual(self.run_audit(again)[0], 200)
+        self.assertEqual(SESSIONS[token]["result"]["sheets_reviewed"], ["Estimate"])
+        self.assertEqual(SESSIONS[token]["result"]["findings"], [])
+
+        # Boxes that were ticked stay as they are.
+        again.pop("include__Estimate")
+        status, body = self.run_audit({**again, "include__Cover": "1"})
+        self.assertEqual(status, 400)
+        self.assertIn("could not be mapped: Cover: description, quantity, unit, rate", body)
+        self.assertEqual([name for name in self.untouched(body) if name.startswith("include__")], ["include__Cover"])
+
+    def test_after_a_refused_audit_only_what_is_still_open_is_asked_again(self):
+        row = {"Item": "1", "Work": "Pipe", "Quantity": "2", "Unit": "EA", "Rate": "10", "Price": "11", "__source_row": "2"}
+        token = "asked-again-test"
+        SESSIONS[token] = {"filename": "book.xlsx", "created": time.monotonic(), "sheets": {"Base": [row], "Options": [row]}}
+        fields = {"token": token}
+        for sheet in ("Base", "Options"):
+            fields.update({f"map__{sheet}__{field}": column for field, column in {"description": "Work", "quantity": "Quantity", "unit": "Unit"}.items()})
+        status, body = self.run_audit({**fields, "map__Base__rate": "Price"})
+        self.assertEqual(status, 400)
+        self.assertEqual(body.count("Your choice is needed"), 1)  # on the sheet Options
+        self.assertNotIn("Check the description", body)
+        self.assertEqual([name for name in self.untouched(body) if name.startswith("include__")], ["include__Base"])
 
     def test_expired_export_returns_safe_error(self):
         status, _, body = self.request("GET", "/export/findings?token=not-a-session")
