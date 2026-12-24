@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 from typing import Any, Iterable
 
 from archived_review import ARCHIVED_REVIEW_SESSION_MODE, UNSPECIFIED_SESSION_MODE
-from audit_engine import RULE_IDS, SEVERITY_WEIGHT
+from audit_engine import RULE_IDS, SEVERITY_WEIGHT, normalize_name
 from finding_review import validate_disposition
 from reference_validation import REFERENCE_STATUSES
 from review_delta import classify_finding_change, classify_metadata_change, classify_reference_change
@@ -384,6 +384,19 @@ def _require_review_state(review: dict[str, str], label: str) -> None:
         raise ValueError(f"Review Delta comparison {label} is invalid. Unsupported review status: {review['status']!r}")
 
 
+def _require_reference_values(check: dict[str, str], label: str) -> None:
+    """A match and a unit mismatch name the checked code; the other statuses name no code and no unit."""
+    listed = check["status"] in ("MATCH", "UNIT_MISMATCH")
+    expected = normalize_name(check["code"]) if listed else ""
+    if (
+        normalize_name(check["reference_code"]) != expected
+        or (listed and not expected)
+        or (check["reference_unit"] and not listed)
+        or (check["status"] == "UNIT_MISMATCH" and not check["reference_unit"])
+    ):
+        raise ValueError(f"Review Delta comparison {label} has a reference code or unit that does not fit its status.")
+
+
 def _validate_change_rows(result: dict[str, Any]) -> None:
     """Derive every change type and changed-field list again from the archived evidence.
 
@@ -422,15 +435,15 @@ def _validate_change_rows(result: dict[str, Any]) -> None:
         _require_fields(item, ("change_type", "anchor", "fields_changed", "before", "after"), "reference row")
         _require_fields(item["anchor"], _REFERENCE_ANCHOR_FIELDS, "reference anchor")
         _validate_row_evidence(item, _REFERENCE_SCHEMA, item["anchor"], "reference")
+        for side in ("before", "after"):
+            if item[side] is not None:
+                _require_reference_values(item[side], f"reference {side} evidence")
         require_derived(item, classify_reference_change(item["before"], item["after"]), ("fields_changed",), "reference")
 
     for item in result["reference_metadata_changes"]:
         _require_fields(item, ("change_type", "role", "fields_changed", "before", "after"), "metadata row")
         _validate_row_evidence(item, _METADATA_SCHEMA, {"role": item["role"]}, "metadata")
         require_derived(item, classify_metadata_change(item["before"], item["after"]), ("fields_changed",), "metadata")
-        before, after = item["before"], item["after"]
-        if before and after and before["sha256"] == after["sha256"] and before["size_bytes"] != after["size_bytes"]:
-            raise ValueError("Review Delta comparison gives the same reference file two sizes.")
 
 
 def _validate_same_package(result: dict[str, Any]) -> None:
@@ -443,6 +456,38 @@ def _validate_same_package(result: dict[str, Any]) -> None:
         item["before"] != item["after"] or item.get("before_review") != item.get("after_review") for item in rows
     ):
         raise ValueError("Review Delta comparison reports a change although both sides are the same package.")
+
+
+def _validate_reference_files(result: dict[str, Any]) -> None:
+    """One reference file has one size and says one thing about a code, in every row and on both sides."""
+    sizes: dict[str, int] = {}
+    files: dict[tuple[str, str], str] = {}
+    for item in result["reference_metadata_changes"]:
+        for side in ("before", "after"):
+            if item[side] is None:
+                continue
+            sha256, size = item[side]["sha256"], item[side]["size_bytes"]
+            files[item["role"], side] = sha256
+            if sizes.setdefault(sha256, size) != size:
+                raise ValueError("Review Delta comparison gives the same reference file two sizes.")
+
+    said: dict[tuple[str, ...], str] = {}
+    for item in result["reference_changes"]:
+        for side in ("before", "after"):
+            check = item[side]
+            if check is None or check["status"] == "NOT_CHECKED":
+                continue
+            role = check["reference_type"]
+            # Without metadata the file is unknown, and only checks of one side can be compared.
+            code = (role, files.get((role, side), side), normalize_name(check["code"]))
+            for field in ("reference_code", "reference_unit"):
+                # Earlier versions read a unit column with spaces around its name as blank.
+                if field == "reference_unit" and not check[field]:
+                    continue
+                if said.setdefault((*code, field), check[field]) != check[field]:
+                    raise ValueError(
+                        f"Review Delta comparison lets the same reference file say two things about code {check['code']!r}."
+                    )
 
 
 def _validate_comparison_result(result: dict[str, Any]) -> None:
@@ -481,6 +526,7 @@ def _validate_comparison_result(result: dict[str, Any]) -> None:
     _validate_lineage(result)
     _validate_change_rows(result)
     _validate_same_package(result)
+    _validate_reference_files(result)
 
 
 def _write_member(book: zipfile.ZipFile, name: str, data: bytes) -> None:

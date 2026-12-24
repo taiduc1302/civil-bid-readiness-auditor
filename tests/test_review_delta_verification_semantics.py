@@ -36,9 +36,10 @@ def _json_bytes(value):
 
 class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
     def reference_check(self, code, status):
+        listed = status == "MATCH"
         return {
-            "sheet": "Estimate", "source_row": 2, "reference_type": "resource", "status": status,
-            "code": code, "reference_code": "", "reference_unit": "", "message": "Fictional check.",
+            "sheet": "Estimate", "source_row": 2, "reference_type": "resource", "status": status, "code": code,
+            "reference_code": code if listed else "", "reference_unit": "EA" if listed else "", "message": "Fictional check.",
         }
 
     def bundle(self):
@@ -54,7 +55,7 @@ class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
         earlier["reference_metadata"] = [build_reference_metadata("resource", "codes.csv", b"one", "A")]
         later = copy.deepcopy(earlier)
         later["dispositions"][1] = {"status": "Reviewed", "reason": "Checked."}
-        later["reference_results"][0]["status"] = "MATCH"
+        later["reference_results"][0] = self.reference_check("M-1", "MATCH")
         later["reference_results"].append(self.reference_check("M-3", "MATCH"))
         later["reference_metadata"] = [build_reference_metadata("resource", "codes.csv", b"two", "B")]
         comparison = compare_review_packages(
@@ -208,6 +209,77 @@ class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "same reference file"):
             verify_review_delta_export(self.rewritten(same_reference_file))
+
+    @staticmethod
+    def set_reference_check(comparison, code, before=None, after=None):
+        """Change one check of the comparison and classify the row again."""
+        row = next(item for item in comparison["reference_changes"] if item["anchor"]["code"] == code)
+        for side, values in (("before", before), ("after", after)):
+            if values:
+                row[side] = {**(row[side] or row["before"]), **values}
+        row["fields_changed"] = [
+            field for field in ("status", "reference_code", "reference_unit", "message") if row["before"][field] != row["after"][field]]
+        row["change_type"] = "CHANGED" if row["fields_changed"] else "UNCHANGED"
+
+    @staticmethod
+    def use_one_reference_file(comparison):
+        row = comparison["reference_metadata_changes"][0]
+        row.update(after=dict(row["before"]), change_type="UNCHANGED", fields_changed=[])
+
+    def test_one_reference_file_says_one_thing_about_a_code(self):
+        listed = {"status": "MATCH", "reference_code": "M-1", "reference_unit": "EA"}
+
+        def the_code_appears(comparison):  # M-1 is NO_MATCH before and MATCH after
+            self.use_one_reference_file(comparison)
+
+        def the_unit_changes(comparison):
+            self.use_one_reference_file(comparison)
+            self.set_reference_check(comparison, "M-1", before=listed, after={"reference_unit": "BCY"})
+
+        def two_rows_disagree(comparison):  # both in the later package
+            self.set_reference_check(comparison, "M-1", after={"reference_unit": "BCY"})
+            row = next(item for item in comparison["reference_changes"] if item["anchor"]["code"] == "M-3")
+            row["anchor"].update(source_row="3", code="m-1")
+            row["after"].update(source_row="3", code="m-1", reference_code="M-1")
+
+        for mutate in (the_code_appears, the_unit_changes, two_rows_disagree):
+            with self.subTest(mutate=mutate.__name__):
+                with self.assertRaisesRegex(ValueError, "same reference file say two things"):
+                    verify_review_delta_export(self.rewritten(mutate))
+
+        def an_earlier_version_read_no_unit(comparison):  # it did not accept spaces around the column name
+            self.use_one_reference_file(comparison)
+            self.set_reference_check(comparison, "M-1", before={**listed, "reference_unit": ""})
+
+        self.assertTrue(verify_review_delta_export(self.rewritten(an_earlier_version_read_no_unit))["valid"])
+
+    def test_one_reference_file_has_one_size_in_both_roles(self):
+        def use_the_file_for_activities_too(size_change):
+            def mutate(comparison):
+                resource = comparison["reference_metadata_changes"][0]
+                activity = {**resource["after"], "role": "activity", "size_bytes": resource["after"]["size_bytes"] + size_change}
+                comparison["reference_metadata_changes"].insert(0, {
+                    **resource, "role": "activity", "change_type": "ADDED", "before": None, "after": activity,
+                    "fields_changed": ["filename", "revision", "size_bytes", "sha256", "authority_status"],
+                })
+            return mutate
+
+        self.assertTrue(verify_review_delta_export(self.rewritten(use_the_file_for_activities_too(0)))["valid"])
+        with self.assertRaisesRegex(ValueError, "same reference file two sizes"):
+            verify_review_delta_export(self.rewritten(use_the_file_for_activities_too(1)))
+
+    def test_a_check_names_the_reference_code_that_its_status_implies(self):
+        for values in (
+            {"status": "MATCH", "reference_code": "M-9", "reference_unit": "EA"},
+            {"status": "MATCH", "reference_code": "", "reference_unit": ""},
+            {"status": "UNIT_MISMATCH", "reference_code": "M-9", "reference_unit": "EA"},
+            {"status": "NO_MATCH", "reference_code": "M-2", "reference_unit": ""},
+            {"status": "NOT_CHECKED", "reference_code": "", "reference_unit": "EA"},
+        ):
+            with self.subTest(values=values):
+                with self.assertRaisesRegex(ValueError, "does not fit its status"):
+                    verify_review_delta_export(self.rewritten(
+                        lambda comparison: self.set_reference_check(comparison, "M-2", before=values, after=values)))
 
     def test_a_package_compared_with_itself_verifies(self):
         sample = ROOT / "samples" / "synthetic_civil_estimate.csv"

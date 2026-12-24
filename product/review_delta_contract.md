@@ -90,7 +90,8 @@ After ZIP structure checks, `integrity.json` must exactly describe every non-int
 - the exact v1 field set and value types of the comparison, both package lineages, and every row, anchor, evidence and review object; unknown or missing fields are rejected;
 - known values only: severity, rule ID, reference status and type, review state, source session mode, and the authority status `NOT_ESTABLISHED_BY_APP`;
 - finding IDs from 1, no negative row or file size, reference source rows in digits, and a well-formed SHA-256 for every reference file;
-- one content per hash: if both sides carry the same package SHA-256, their lineages (apart from the package filename) and every row must be equal, and one reference file SHA-256 cannot have two sizes;
+- one content per hash: if both sides carry the same package SHA-256, their lineages (apart from the package filename) and every row must be equal; one reference file SHA-256 has one size, in both roles and on both sides, and gives one answer for a code: not listed, or listed with one reference code and one unit. A unit that is blank on one side only passes, because earlier versions read a unit column with spaces around its name as blank;
+- `MATCH` and `UNIT_MISMATCH` name the checked code as the reference code; `NO_MATCH` and `NOT_CHECKED` carry no reference code or unit;
 - lineage identity: a valid package SHA-256, the supported package format/version/integrity version, and `same_*` flags that agree with the two lineages;
 - before/after evidence that belongs to its own anchor;
 - change types and changed-field lists derived again from the before/after evidence with the same rules as the comparator;
