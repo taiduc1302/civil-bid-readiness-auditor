@@ -14,8 +14,8 @@ import zipfile
 from collections import Counter
 from typing import Any
 
+from csv_text import guard_csv_text
 from finding_review import REVIEW_STATUSES, validate_disposition
-from reference_metadata import safe_csv_text
 from reference_validation import REFERENCE_STATUSES
 from strict_json import load_json_object
 from zip_safety import MEMBER_READ_ERRORS
@@ -217,7 +217,8 @@ def inspect_review_package_members(
         if metadata:
             for field, expected in metadata.items():
                 # references.csv holds the spreadsheet-safe form of the manifest text.
-                if row[field] != safe_csv_text(expected):
+                # Earlier exports left text that already began with an apostrophe as it was.
+                if row[field] != guard_csv_text(expected) and not (row[field] == expected and expected.startswith("'")):
                     raise ValueError("Verified review package reference metadata does not match references.csv.")
 
     manifest_reference_counts_raw = manifest.get("reference_status_counts", {})

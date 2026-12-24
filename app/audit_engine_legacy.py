@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from csv_text import guard_csv_text
+
 
 REQUIRED_FIELDS = ("description", "quantity", "unit", "rate")
 OPTIONAL_FIELDS = (
@@ -495,15 +497,11 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
 
 
 def findings_csv(result: dict[str, Any]) -> bytes:
-    def safe_cell(value: Any) -> Any:
-        text = str(value)
-        return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
-
     out = io.StringIO(newline="")
     fields = ["id", "severity", "rule_id", "sheet", "row", "field", "message", "evidence", "recommended_action"]
     writer = csv.DictWriter(out, fieldnames=fields)
     writer.writeheader()
-    writer.writerows([{field: safe_cell(finding[field]) for field in fields} for finding in result["findings"]])
+    writer.writerows([{field: guard_csv_text(finding[field]) for field in fields} for finding in result["findings"]])
     return out.getvalue().encode("utf-8")
 
 

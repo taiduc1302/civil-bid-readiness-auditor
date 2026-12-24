@@ -5,6 +5,8 @@ import csv
 import io
 from typing import Any
 
+from csv_text import guard_csv_text
+
 REVIEW_STATUSES = (
     "Open",
     "Reviewed",
@@ -70,10 +72,6 @@ def review_metrics(result: dict[str, Any], dispositions: dict[int, dict[str, str
 
 
 def findings_review_csv(result: dict[str, Any], dispositions: dict[int, dict[str, str]]) -> bytes:
-    def safe(value: Any) -> str:
-        text = str(value)
-        return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
-
     fields = [
         "id", "severity", "rule_id", "sheet", "row", "field", "message",
         "evidence", "recommended_action", "review_status", "review_reason",
@@ -87,5 +85,5 @@ def findings_review_csv(result: dict[str, Any], dispositions: dict[int, dict[str
         row = {key: finding.get(key, "") for key in fields if key in finding}
         row["review_status"] = state["status"]
         row["review_reason"] = state["reason"]
-        writer.writerow({field: safe(row.get(field, "")) for field in fields})
+        writer.writerow({field: guard_csv_text(row.get(field, "")) for field in fields})
     return out.getvalue().encode("utf-8")
