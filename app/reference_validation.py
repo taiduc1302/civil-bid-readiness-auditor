@@ -27,7 +27,7 @@ ACTIVITY_MISMATCH_MESSAGE = (
     "Source unit differs from the supplied Activity unit; no conversion was attempted. "
     "The audit has no Resource Code for this row, so its unit was taken as the Activity's."
 )
-# What people, databases and spreadsheets write where there is no code (#REF!, Err:502).
+# What people, databases and spreadsheets write where there is no code or unit (#REF!, Err:502).
 _PLACEHOLDER = re.compile(r"\W*(n[/.]a|null)\W*|#\S+[!?]|err:\d+")
 
 
@@ -141,6 +141,8 @@ def validate_code(code: Any, unit: Any, reference_index: dict[str, dict[str, str
     if not ref_unit or not raw_unit:
         missing = "the reference" if not ref_unit else "the export row"
         message = f"Exact governed reference code match; {UNIT_NOT_COMPARED} {missing} has no unit."
+    elif _PLACEHOLDER.fullmatch(normalize_unit(raw_unit).replace(" ", "")):
+        message = f"Exact governed reference code match; {UNIT_NOT_COMPARED} both sides hold a placeholder."
     return {
         "status": "MATCH",
         "code": raw_code,

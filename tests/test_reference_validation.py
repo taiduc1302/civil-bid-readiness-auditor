@@ -112,6 +112,14 @@ class GovernedReferenceValidationTests(unittest.TestCase):
         self.assertIn("unit was not compared because the export row has no unit", validate_code("EQ-2", "", index)["message"])
         self.assertNotIn("not compared", validate_code("EQ-2", "HR", index)["message"])
 
+    def test_the_same_placeholder_as_unit_on_both_sides_is_no_comparison(self):
+        index = build_reference_index([{"resource_code": "EQ-1", "unit": "N/A"}, {"resource_code": "EQ-2", "unit": "%"}], "resource_code")
+        check = validate_code("EQ-1", "n/a", index)
+        self.assertEqual(check["status"], "MATCH")
+        self.assertIn("unit was not compared because both sides hold a placeholder", check["message"])
+        self.assertEqual(validate_code("EQ-1", "HR", index)["status"], "UNIT_MISMATCH")  # one side only stays loud
+        self.assertEqual(validate_code("EQ-2", "%", index)["message"], "Exact governed reference match.")
+
     def test_numeric_zero_is_a_code_not_a_blank(self):
         index = build_reference_index([{"resource_code": 0, "unit": "EA"}], "resource_code")
         self.assertEqual(validate_code(0, "EA", index)["status"], "MATCH")
