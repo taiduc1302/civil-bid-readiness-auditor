@@ -462,7 +462,7 @@ def _validate_same_package(result: dict[str, Any]) -> None:
 
 
 def _validate_numbering(result: dict[str, Any]) -> None:
-    """An audit numbers its findings from 1 without a gap and names only rows that it reviewed."""
+    """An audit numbers its findings from 1 without a gap and reviews every row that its evidence names."""
     for side, package in (("before", "earlier"), ("after", "later")):
         findings = [item[side] for item in result["finding_changes"] if item[side] is not None]
         if sorted(finding["id"] for finding in findings) != list(range(1, len(findings) + 1)):
