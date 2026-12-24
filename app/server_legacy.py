@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import secrets
+import socket
 import time
 from collections import Counter
 from email import policy
@@ -22,6 +23,7 @@ PORT = 8765
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / "samples" / "synthetic_civil_estimate.csv"
 SESSION_TTL_SECONDS = 30 * 60
+UNREAD_UPLOAD_SECONDS = 5
 SESSIONS: dict[str, dict] = {}
 
 STYLE = """
@@ -162,8 +164,29 @@ def findings_page(token: str, session: dict, message: str = "") -> bytes:
     return page("Audit results", f"""{alert}<div class='notice'><strong>{html.escape(metrics['status'])}.</strong> Deterministic review prompts only; this is not a bid certification.</div><section class='card'><div class='metrics'><div class='metric'><strong>{metrics['affected_rows']} / {result['rows_reviewed']}</strong><br>Affected rows ({metrics['affected_row_percent']}%)</div><div class='metric'><strong>{metrics['priority_rows']}</strong><br>Critical/high-priority rows</div><div class='metric'><strong>{metrics['finding_count']}</strong><br>Total findings</div><div class='metric'><strong>{result['score']}/100</strong><br>Legacy score</div></div><p><strong>Rows reviewed:</strong> {result['rows_reviewed']} &nbsp; <strong>Review-status score:</strong> {result['score']}/100 (legacy) &nbsp; <strong>Sheets:</strong> {html.escape(', '.join(result['sheets_reviewed']))}</p><p>Critical: {counts['Critical']} | High: {counts['High']} | Medium: {counts['Medium']} | Low: {counts['Low']}</p><p><strong>Human review:</strong> {review_summary}</p><p>{html.escape(result['score_explanation'])}</p><p><a class='button' href='/export/findings?token={token}'>Download findings CSV</a> <a class='button' href='/export/review?token={token}'>Download review CSV</a> <a class='button' href='/export/summary?token={token}'>Download management summary HTML</a> <a href='/'>Start another audit</a></p></section><section class='card'><h2>Findings review</h2><p>Review state is temporary and local to this session. It does not alter the original estimate, deterministic findings, severity, or score. Suppressed findings require a reason.</p><form action='/review' method='post'><input type='hidden' name='token' value='{html.escape(token, quote=True)}'><div style='overflow:auto'><table><thead><tr><th>Severity</th><th>Rule</th><th>Sheet</th><th>Row</th><th>Field</th><th>Finding</th><th>Evidence</th><th>Recommended action</th><th>Review status</th><th>Reason / note</th></tr></thead><tbody>{rows}</tbody></table></div><p><button type='submit'>Save review states</button></p></form></section>{_reference_panel(token, session)}""")
 
 
+def _take_in_unread_upload(connection: socket.socket) -> None:
+    """Read and drop what is left of an upload until the browser closes its side.
+
+    An upload can be refused before it is read. Closing the socket then resets the
+    connection, and the browser shows its own error page instead of our message.
+    """
+    deadline = time.monotonic() + UNREAD_UPLOAD_SECONDS
+    try:
+        connection.shutdown(socket.SHUT_WR)  # the answer is complete
+        connection.settimeout(1)
+        while time.monotonic() < deadline and connection.recv(65_536):
+            pass
+    except OSError:
+        pass  # the browser is gone, or it sends nothing more
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "CivilBidAuditor/0.1"
+
+    def finish(self) -> None:
+        super().finish()
+        if getattr(self, "command", None) == "POST":
+            _take_in_unread_upload(self.connection)
 
     def log_message(self, fmt: str, *args: object) -> None:
         print("[audit] " + fmt % args)

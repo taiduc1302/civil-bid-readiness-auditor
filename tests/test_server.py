@@ -101,6 +101,14 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn(b"multipart form data", body)
 
+    def test_answer_to_an_upload_that_is_not_read_arrives(self):
+        """Closing the socket over unread data resets it, and the browser shows its own error page."""
+        payload = b"x" * 3_000_000
+        for origin, expected in (({}, 400), ({"Origin": "http://evil.example"}, 403)):
+            with self.subTest(expected=expected):
+                headers = {"Content-Type": "text/plain", "Content-Length": str(len(payload)), **origin}
+                self.assertEqual(self.request("POST", "/prepare", payload, headers)[0], expected)
+
     def test_loopback_authority_and_origin_validation(self):
         self.assertTrue(_loopback_authority("localhost"))
         self.assertTrue(_loopback_authority("127.0.0.1:8000"))
