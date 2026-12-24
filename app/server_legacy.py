@@ -12,9 +12,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-from audit_engine import InputError, OPTIONAL_FIELDS, REQUIRED_FIELDS, audit, column_map, findings_csv, management_summary_html, parse_upload
+from audit_engine import InputError, OPTIONAL_FIELDS, REQUIRED_FIELDS, audit, column_map, findings_csv, management_summary_html, parse_upload, unclear_columns
 from finding_review import REVIEW_STATUSES, default_dispositions, findings_review_csv, review_metrics, set_disposition
-from heavybid_adapter import PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT, REPEATED_COLUMN, ambiguous_required_fields, detect_heavybid_style_export, map_heavybid_style_headers
+from heavybid_adapter import PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT, REPEATED_COLUMN, ambiguous_required_fields, detect_heavybid_style_export, map_heavybid_style_headers, signature_columns
 from reference_validation import REFERENCE_STATUSES, build_reference_index, canonicalize_export_rows, parse_reference_csv, reference_results_csv, validate_export_rows
 from session_state import expire_sessions as _expire_session_registry, register_session as _register_session, session_scope as _session_scope
 
@@ -103,21 +103,29 @@ def read_uploaded_file(handler: BaseHTTPRequestHandler) -> tuple[str, bytes]:
     return uploads["estimate"]
 
 
+def _fields_to_choose(headers: list[str]) -> dict[str, list[str]]:
+    """Fields that several columns fit and that keep the sheet out until the reviewer has chosen."""
+    required = {field: names for field, names in unclear_columns(headers).items() if field in REQUIRED_FIELDS}
+    return {**ambiguous_required_fields(headers), **required}
+
+
 def detected_mapping(headers: list[str]) -> tuple[dict[str, str], str | None]:
-    generic = column_map(headers)
-    unclear = ambiguous_required_fields(headers)
-    if not unclear and not detect_heavybid_style_export(headers):
-        return generic, None
-    merged = {**generic, **map_heavybid_style_headers(headers)}
-    if unclear:
-        # Everything else is preselected; choosing one of these would be a guess.
-        return {field: header for field, header in merged.items() if field not in unclear}, None
-    return merged, PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT
+    merged = column_map(headers)
+    if signature_columns(headers):
+        merged.update(map_heavybid_style_headers(headers))
+    to_choose = _fields_to_choose(headers)
+    # Everything else is preselected; choosing one of these would be a guess.
+    left_open = {**unclear_columns(headers), **to_choose}
+    recognized = detect_heavybid_style_export(headers) and not to_choose
+    return (
+        {field: header for field, header in merged.items() if field not in left_open},
+        PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT if recognized else None,
+    )
 
 
 def _unclear_columns_note(headers: list[str]) -> str:
     """Name the columns that were left for the reviewer to choose."""
-    unclear = ambiguous_required_fields(headers)
+    unclear = _fields_to_choose(headers)
     if unclear:
         fields = "; ".join(f"{field}: {', '.join(names)}" for field, names in unclear.items())
         return f"<div class='notice'><strong>Your choice is needed.</strong> More than one column fits a field, so none was preselected and the sheet is not included yet. {html.escape(fields)}. Map the one that applies, then include the sheet.</div>"
@@ -140,7 +148,7 @@ def mapping_page(token: str, session: dict) -> bytes:
         sample_rows = rows[:3]
         preview_head = "".join(f"<th>{html.escape(header)}</th>" for header in headers)
         preview_rows = "".join("<tr>" + "".join(f"<td>{html.escape(row.get(header, ''))}</td>" for header in headers) + "</tr>" for row in sample_rows)
-        include = " checked" if all(detected.get(field) for field in REQUIRED_FIELDS) and not ambiguous_required_fields(headers) else ""
+        include = " checked" if all(detected.get(field) for field in REQUIRED_FIELDS) and not _fields_to_choose(headers) else ""
         profile_note = "<div class='notice'><strong>Structured resource-export profile recognized.</strong> HeavyBid-style header mapping was preselected using exact supported aliases only. Review or override every mapping before audit.</div>" if profile else ""
         blocks.append(f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2>{profile_note}{_unclear_columns_note(headers)}<p><label><input type='checkbox' name='include__{quote(sheet, safe='')}' value='1'{include}> Include this sheet in the audit</label></p><p>Map fields marked * for each included sheet. Sheets such as cover pages can remain excluded. Detected columns are preselected and remain editable.</p><div style='display:flex;gap:1rem;flex-wrap:wrap'>{''.join(selects)}</div><h3>Preview (first {len(sample_rows)} rows)</h3><div style='overflow:auto'><table><thead><tr>{preview_head}</tr></thead><tbody>{preview_rows}</tbody></table></div></section>")
     return page("Map columns", f"<form action='/audit' method='post'><input type='hidden' name='token' value='{token}'>{''.join(blocks)}<p><button type='submit'>Run deterministic audit</button> <a href='/'>Cancel</a></p></form>")

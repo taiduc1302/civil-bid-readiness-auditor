@@ -63,6 +63,42 @@ class ServerProfileDetectionTests(unittest.TestCase):
                 self.assertNotIn("profile recognized", body)
                 self.assertIn("name='include__e' value='1'>", body)
 
+    def generic_sheet(self, header):
+        sheets = parse_upload("e.csv", f"{header}\n{','.join('1' for _ in header.split(','))}\n".encode())
+        mapping, _ = detected_mapping([name for name in sheets["e"][0] if not name.startswith("__")])
+        return mapping, mapping_page("t", {"sheets": sheets}).decode()
+
+    def test_a_field_that_several_columns_fit_is_not_filled_from_a_weaker_name(self):
+        for header, field, names in (
+            ("Item,Description,Description,Quantity,Unit,Rate", "description", "Description (column 2), Description (column 3)"),
+            ("Bid Item,Description,Description,Quantity,Unit,Rate", "description", "Description (column 2), Description (column 3)"),
+            ("Activity,Description,Resource Description,Quantity,Unit,Rate", "description", "Description, Resource Description"),
+            ("Description,Rate,Rate,Price,Quantity,Unit", "rate", "Rate (column 2), Rate (column 3), Price"),
+            ("Description,Quantity,Quantity,Qty,Unit,Rate", "quantity", "Quantity (column 2), Quantity (column 3), Qty"),
+            ("Description,Quantity,Qty,Unit,Rate", "quantity", "Quantity, Qty"),
+            ("Bid Item,Activity,Resource Type,Description,Quantity,Unit,Rate,Price", "rate", "Rate, Price"),
+        ):
+            with self.subTest(header=header):
+                mapping, body = self.generic_sheet(header)
+                self.assertNotIn(field, mapping)
+                self.assertEqual({"description", "quantity", "unit", "rate"} - {field} - set(mapping), set())
+                self.assertIn(f"{field}: {names}", body)
+                self.assertIn("name='include__e' value='1'>", body)
+                self.assertNotIn("profile recognized", body)
+
+    def test_a_repeated_optional_column_is_not_replaced_by_a_weaker_name(self):
+        mapping, body = self.generic_sheet("Description,Quantity,Unit,Rate,Amount,Amount,Total")
+        self.assertNotIn("amount", mapping)
+        self.assertIn("not preselected: Amount (column 5), Amount (column 6)", body)
+        self.assertIn("name='include__e' value='1' checked>", body)
+
+    def test_an_item_number_is_not_taken_for_the_description(self):
+        for name in ("Description", "Item Description", "Resource Description"):
+            with self.subTest(name=name):
+                mapping, body = self.generic_sheet(f"Item,{name},Quantity,Unit,Rate")
+                self.assertEqual(mapping["description"], name)
+                self.assertIn("name='include__e' value='1' checked>", body)
+
     def test_repeated_columns_are_named_on_a_generic_sheet(self):
         sheets = parse_upload("e.csv", b"Description,Quantity,Unit,Rate,Amount,Amount\nDig,1,HR,10,10,12\n")
         body = mapping_page("t", {"sheets": sheets}).decode()

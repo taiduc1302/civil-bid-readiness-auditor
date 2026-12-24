@@ -6,14 +6,12 @@ HeavyBid databases, infer missing values, or validate company codebooks.
 """
 from __future__ import annotations
 
-import re
 from typing import Iterable
+
+from audit_engine import REPEATED_COLUMN
 
 
 PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT = "heavybid_style_resource_export"
-
-# The parser numbers the columns of a name that occurs more than once.
-REPEATED_COLUMN = re.compile(r" \(column \d+\)$")
 
 # Exact semantic candidates observed in common estimating exports. Matching is
 # case-insensitive and whitespace-normalized, but never fuzzy.
@@ -74,16 +72,19 @@ def detect_heavybid_style_export(headers: Iterable[str]) -> bool:
     return True
 
 
-def ambiguous_required_fields(headers: Iterable[str]) -> dict[str, list[str]]:
-    """Required fields that several headers claim in an otherwise complete signature."""
+def signature_columns(headers: Iterable[str]) -> dict[str, list[str]]:
+    """The columns that fit each required field, or nothing if the signature is incomplete."""
     names = [(header, _norm(REPEATED_COLUMN.sub("", header))) for header in headers]
     claims: dict[str, list[str]] = {}
     for field in DETECTION_REQUIRED_FIELDS:
         aliases = {_norm(candidate) for candidate in HEAVYBID_STYLE_FIELDS[field]}
         claims[field] = [header for header, name in names if name in aliases]
-    if not all(claims.values()):
-        return {}
-    return {field: found for field, found in claims.items() if len(found) > 1}
+    return claims if all(claims.values()) else {}
+
+
+def ambiguous_required_fields(headers: Iterable[str]) -> dict[str, list[str]]:
+    """Required fields that several headers claim in an otherwise complete signature."""
+    return {field: found for field, found in signature_columns(headers).items() if len(found) > 1}
 
 
 def adapter_contract() -> dict[str, object]:

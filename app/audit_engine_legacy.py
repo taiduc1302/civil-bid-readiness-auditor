@@ -31,7 +31,7 @@ OPTIONAL_FIELDS = (
     "resource_code",
 )
 ALIASES = {
-    "description": ("description", "item", "item description", "bid item", "scope"),
+    "description": ("description", "item", "item description", "resource description", "bid item", "scope"),
     "quantity": ("quantity", "qty", "quantity total"),
     "unit": ("unit", "uom", "unit of measure"),
     "rate": ("rate", "unit rate", "price", "unit price"),
@@ -44,6 +44,10 @@ ALIASES = {
     "resource_type": ("resource type", "resource class", "cost type"),
     "resource_code": ("resource code", "resource id", "resource no", "resource number"),
 }
+# These often name an item number, so they stand for a description only without a better name.
+FALLBACK_DESCRIPTION_NAMES = ("item", "bid item", "scope")
+# The parser numbers the columns of a name that occurs more than once.
+REPEATED_COLUMN = re.compile(r" \(column \d+\)$")
 UOM_ALIASES = {
     "hr": "hr",
     "hrs": "hr",
@@ -161,22 +165,40 @@ def number(value: Any, percent: bool = False) -> Decimal | None:
     return result
 
 
+def _fitting_columns(headers: list[str]) -> dict[str, list[str]]:
+    """The columns that fit each field; several mean that only a person can choose.
+
+    For a required field every accepted name counts. For an optional field the first
+    accepted name that is present counts, so it is unclear only if that name repeats.
+    """
+    names = [(header, normalize_name(REPEATED_COLUMN.sub("", str(header)))) for header in headers]
+    fitting: dict[str, list[str]] = {}
+    for field, aliases in ALIASES.items():
+        accepted = [alias for alias in aliases if any(name == alias for _, name in names)]
+        if field == "description":
+            accepted = [alias for alias in accepted if alias not in FALLBACK_DESCRIPTION_NAMES] or accepted
+        elif field not in REQUIRED_FIELDS:
+            accepted = accepted[:1]
+        if accepted:
+            fitting[field] = [header for header, name in names if name in accepted]
+    return fitting
+
+
 def column_map(headers: list[str]) -> dict[str, str]:
-    lookup = {normalize_name(header): header for header in headers if str(header).strip()}
-    mapped: dict[str, str] = {}
-    for field, names in ALIASES.items():
-        for candidate in names:
-            if candidate in lookup:
-                mapped[field] = lookup[candidate]
-                break
-    return mapped
+    """Fields that exactly one column fits; an unclear field is never filled by a weaker name."""
+    return {field: columns[0] for field, columns in _fitting_columns(headers).items() if len(columns) == 1}
+
+
+def unclear_columns(headers: list[str]) -> dict[str, list[str]]:
+    """Fields that several columns fit, with those columns."""
+    return {field: columns for field, columns in _fitting_columns(headers).items() if len(columns) > 1}
 
 
 def distinct_headers(values: list[str]) -> list[str]:
     """Trimmed header names; a name that occurs more than once carries its column number.
 
     Rows are read by header name, so a second column of the same name would replace
-    the first without a word. The numbered names match no alias: the reviewer chooses.
+    the first without a word. ``column_map`` leaves such a field to the reviewer.
     """
     headers = [value.strip() for value in values]
     counts = Counter(normalize_name(header) for header in headers)
@@ -196,7 +218,7 @@ def _detect_header_index(sparse_rows: list[tuple[int, list[str]]]) -> int:
         headers = [item.strip() for item in values]
         if not any(headers):
             continue
-        mapped = column_map(headers)
+        mapped = _fitting_columns(headers)
         required_matches = sum(field in mapped for field in REQUIRED_FIELDS)
         optional_matches = sum(field in mapped for field in OPTIONAL_FIELDS)
         scored.append((required_matches, optional_matches, -index, index))
