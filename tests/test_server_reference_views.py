@@ -154,6 +154,15 @@ class ServerReferenceViewTests(unittest.TestCase):
         page = self.reference_page(estimate, b"resource_code,unit\nEQ-1,\n", "resource")
         self.assertIn(b"Resource checks without a unit comparison: 1.", page)
 
+    def test_older_checks_without_a_reference_unit_are_counted_too(self):
+        """Packages of earlier versions give the plain message also where no unit was compared."""
+        check = {
+            "sheet": "E", "source_row": "2", "reference_type": "activity", "status": "MATCH", "code": "TOP",
+            "reference_code": "TOP", "reference_unit": "", "message": "Exact governed reference match.",
+        }
+        page = reference_panel("token", {"reference_results": [check, {**check, "source_row": "3", "reference_unit": "M2"}]})
+        self.assertIn("Activity checks without a unit comparison: 1.", page)
+
     def test_replacing_a_reference_keeps_both_views(self):
         token, _ = self.audited_with_resource_reference()
         _, _, page = self.request("GET", f"/results?token={token}&severity=Priority&ref_status=All&ref_group=type&ref_q=EQ")

@@ -9,7 +9,7 @@ This layer checks exported Activity and Resource codes against an explicitly sup
 - `NO_MATCH` — supplied code is absent from the governed reference snapshot.
 - `NOT_CHECKED` — no source code was supplied, or only a placeholder for one.
 
-The unit in a row with a Resource Code belongs to that resource, for example `HR` for an excavator, not to its parent Activity, for example `BCY`. The validator does not compare it with the Activity reference unit. The message of the check states that. The results page counts all checks whose unit was not compared, for this reason or because one side has no unit, because the default view shows exceptions only.
+The unit in a row with a Resource Code belongs to that resource, for example `HR` for an excavator, not to its parent Activity, for example `BCY`. The validator does not compare it with the Activity reference unit. The message of the check states that. The results page counts all checks whose unit was not compared, for this reason or because one side has no unit, because the default view shows exceptions only. One case is missing in packages of earlier versions that are opened again: they do not show that an export row had no unit, so such a check is not counted.
 
 A row without a Resource Code, as in an export that holds only Activities, has its unit compared with the Activity reference unit. A Resource Type alone (`Labor`, `Subcontract`) does not change that, because exports of Activities have such a column too. An export that lists resources without codes therefore gets unit mismatches for them; the message says that the audit has no Resource Code for the row. The same happens if the Resource Code column was not mapped.
 
