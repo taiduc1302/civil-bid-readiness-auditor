@@ -162,7 +162,8 @@ class GovernedReferenceValidationTests(unittest.TestCase):
             with self.subTest(case=case):
                 check = validate_export_rows([row], activity, None)[0]
                 self.assertEqual((check["status"], check["reference_unit"]), ("UNIT_MISMATCH", "BCY"))
-                self.assertIn("has no Resource Code", check["message"])
+                # True as well when the row has a code in a column that was not mapped.
+                self.assertIn("The audit has no Resource Code for this row", check["message"])
         same = validate_export_rows([{"activity": "EXC", "unit": "BCY"}], activity, None)[0]
         self.assertEqual((same["status"], same["message"]), ("MATCH", "Exact governed reference match."))
         blank = validate_export_rows([{"activity": "EXC", "unit": ""}], activity, None)[0]

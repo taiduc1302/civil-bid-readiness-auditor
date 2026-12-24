@@ -25,7 +25,7 @@ RESOURCE_ROW_MESSAGE = (
 )
 ACTIVITY_MISMATCH_MESSAGE = (
     "Source unit differs from the supplied Activity unit; no conversion was attempted. "
-    "The row has no Resource Code, so its unit was taken as the Activity's."
+    "The audit has no Resource Code for this row, so its unit was taken as the Activity's."
 )
 # What people, databases and spreadsheets write where there is no code (#REF!, Err:502).
 _PLACEHOLDER = re.compile(r"\W*(n[/.]a|null)\W*|#\S+[!?]|err:\d+")
