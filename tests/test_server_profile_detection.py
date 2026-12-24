@@ -126,6 +126,13 @@ class ServerProfileDetectionTests(unittest.TestCase):
         body = mapping_page("t", {"sheets": sheets}).decode()
         self.assertIn("not preselected: Amount (column 5), Amount (column 6)", body)
 
+    def test_repeated_columns_that_no_open_field_needs_ask_for_nothing(self):
+        for header in ("Description,Quantity,Unit,Rate,Notes,Notes", "Item,Item,Description,Quantity,Unit,Rate"):
+            with self.subTest(header=header):
+                _, body = self.generic_sheet(header)
+                self.assertNotIn("Your choice is needed", body)
+                self.assertIn("name='include__e' value='1' checked>", body)
+
     def test_mapping_page_discloses_preselection_and_manual_override(self):
         body = mapping_page("fixture-token", self.fixture_session())
         self.assertIn(b"Structured resource-export profile recognized", body)

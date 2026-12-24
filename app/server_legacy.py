@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 from audit_engine import FALLBACK_DESCRIPTION_NAMES, InputError, OPTIONAL_FIELDS, REQUIRED_FIELDS, audit, column_map, findings_csv, management_summary_html, normalize_name, parse_upload, unclear_columns
 from finding_review import REVIEW_STATUSES, default_dispositions, findings_review_csv, review_metrics, set_disposition
-from heavybid_adapter import PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT, REPEATED_COLUMN, ambiguous_required_fields, detect_heavybid_style_export, map_heavybid_style_headers, signature_columns
+from heavybid_adapter import PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT, ambiguous_required_fields, detect_heavybid_style_export, map_heavybid_style_headers, signature_columns
 from reference_validation import REFERENCE_STATUSES, build_reference_index, canonicalize_export_rows, parse_reference_csv, reference_results_csv, validate_export_rows
 from session_state import expire_sessions as _expire_session_registry, register_session as _register_session, session_scope as _session_scope
 
@@ -131,7 +131,8 @@ def _unclear_columns_note(headers: list[str]) -> str:
         fields = "; ".join(f"{field}: {', '.join(names)}" for field, names in unclear.items())
         note = f"<div class='notice'><strong>Your choice is needed.</strong> More than one column fits a field, so none was preselected and the sheet is not included yet. {html.escape(fields)}. Map the one that applies, then include the sheet.</div>"
     named = {header for names in unclear.values() for header in names}
-    repeated = [header for header in headers if REPEATED_COLUMN.search(header) and header not in named]
+    left_open = {header for names in unclear_columns(headers).values() for header in names}
+    repeated = [header for header in headers if header in left_open - named]
     if repeated:
         note += f"<div class='notice'><strong>Your choice is needed.</strong> These column names occur more than once and were not preselected: {html.escape(', '.join(repeated))}. Map the one that applies.</div>"
     return note
