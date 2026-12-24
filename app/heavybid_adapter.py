@@ -68,10 +68,22 @@ def detect_heavybid_style_export(headers: Iterable[str]) -> bool:
     names = [_norm(header) for header in headers]
     for field in DETECTION_REQUIRED_FIELDS:
         aliases = {_norm(candidate) for candidate in HEAVYBID_STYLE_FIELDS[field]}
-        # No match: signature incomplete. Several: choosing one would be a guess.
+        # No match: signature incomplete. Several: see ambiguous_required_fields.
         if sum(name in aliases for name in names) != 1:
             return False
     return True
+
+
+def ambiguous_required_fields(headers: Iterable[str]) -> dict[str, list[str]]:
+    """Required fields that several headers claim in an otherwise complete signature."""
+    names = [(header, _norm(REPEATED_COLUMN.sub("", header))) for header in headers]
+    claims: dict[str, list[str]] = {}
+    for field in DETECTION_REQUIRED_FIELDS:
+        aliases = {_norm(candidate) for candidate in HEAVYBID_STYLE_FIELDS[field]}
+        claims[field] = [header for header, name in names if name in aliases]
+    if not all(claims.values()):
+        return {}
+    return {field: found for field, found in claims.items() if len(found) > 1}
 
 
 def adapter_contract() -> dict[str, object]:

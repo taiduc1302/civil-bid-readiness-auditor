@@ -42,6 +42,27 @@ class ServerProfileDetectionTests(unittest.TestCase):
         self.assertEqual(mapping["unit"], "Unit")
         self.assertEqual(mapping["rate"], "Rate")
 
+    def test_two_headers_for_one_field_leave_that_choice_to_the_reviewer(self):
+        for header, field, names in (
+            ("Bid Item,Activity,Resource Type,Description,Resource Description,Quantity,Unit,Rate", "description",
+             "Description, Resource Description"),
+            ("Bid Item,Bid Item No,Activity,Resource Type,Description,Quantity,Unit,Rate", "bid_item", "Bid Item, Bid Item No"),
+            ("Bid Item,Activity,Resource Type,Description,Quantity,Quantity,Unit,Rate", "quantity",
+             "Quantity (column 5), Quantity (column 6)"),
+        ):
+            with self.subTest(field=field):
+                values = ",".join("1" for _ in header.split(","))
+                sheets = parse_upload("e.csv", f"{header}\n{values}\n".encode())
+                mapping, profile = detected_mapping([name for name in sheets["e"][0] if not name.startswith("__")])
+                self.assertIsNone(profile)
+                self.assertNotIn(field, mapping)
+                others = {"bid_item", "activity", "resource_type", "description", "quantity", "unit", "rate"} - {field}
+                self.assertLessEqual(others, set(mapping))
+                body = mapping_page("t", {"sheets": sheets}).decode()
+                self.assertIn(f"{field}: {names}", body)
+                self.assertNotIn("profile recognized", body)
+                self.assertIn("name='include__e' value='1'>", body)
+
     def test_repeated_columns_are_named_on_a_generic_sheet(self):
         sheets = parse_upload("e.csv", b"Description,Quantity,Unit,Rate,Amount,Amount\nDig,1,HR,10,10,12\n")
         body = mapping_page("t", {"sheets": sheets}).decode()

@@ -29,7 +29,7 @@ Automatic detection is fail-closed. The adapter requires recognized source heade
 - Unit
 - Rate
 
-Matching is case-insensitive and whitespace-normalized only. No fuzzy matching is used. If the signature is incomplete, the adapter does not claim the export is supported; manual generic mapping remains available.
+Matching is case-insensitive and whitespace-normalized only. No fuzzy matching is used. If the signature is incomplete, the adapter does not claim the export is supported; manual generic mapping remains available. If two columns fit one required field, for example `Description` and `Resource Description`, the adapter does not claim the export either: the page names both columns, leaves that field and the sheet unselected, and preselects the other fields.
 
 ## Non-goals and safety boundaries
 
