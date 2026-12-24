@@ -87,6 +87,11 @@ class GovernedReferenceValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing required columns"):
             parse_reference_csv(b"description,unit\nExcavator,HR\n", "resource_code")
 
+    def test_reference_csv_accepts_spaces_around_header_names(self):
+        rows = parse_reference_csv(b" activity_code , unit , description\nEXC,BCY,Common excavation\n", "activity_code")
+        self.assertEqual(rows, [{"activity_code": "EXC", "description": "Common excavation", "unit": "BCY"}])
+        self.assertIn("exc", build_reference_index(rows, "activity_code"))
+
     def test_reference_csv_rejects_blank_and_header_only_files(self):
         with self.assertRaisesRegex(ValueError, "blank"):
             parse_reference_csv(b"", "activity_code")

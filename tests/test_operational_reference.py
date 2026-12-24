@@ -56,6 +56,13 @@ class OperationalReferenceTests(unittest.TestCase):
                 self.assertEqual(result["status"], "INVALID_PRODUCTION_RATE")
                 self.assertEqual(result["production_rate"], value)
 
+    def test_spaces_around_header_names_are_accepted(self):
+        rows, available = parse_operational_reference_csv(
+            b"Activity Code , Crew Code, Production Rate\nEXC,CR-EARTH,12\n"
+        )
+        self.assertEqual(available, ("crew_code", "production_rate"))
+        self.assertEqual(rows, [{"activity_code": "EXC", "crew_code": "CR-EARTH", "production_rate": "12"}])
+
     def test_unknown_activity_fails_closed(self):
         result = validate_operational_fields("UNKNOWN", "CR-X", "1", self.index())
         self.assertEqual(result["status"], "NO_MATCH")

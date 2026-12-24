@@ -35,6 +35,8 @@ def parse_reference_csv(data: bytes, code_field: str) -> list[dict[str, str]]:
     try:
         reader = csv.DictReader(io.StringIO(text))
         headers = [str(header or "").strip() for header in (reader.fieldnames or [])]
+        # Rows must be read under the same trimmed names that are matched below.
+        reader.fieldnames = headers
         normalized = {normalize_name(header): header for header in headers if header}
         code_key = normalize_name(code_field)
         required = {code_key, "unit"}

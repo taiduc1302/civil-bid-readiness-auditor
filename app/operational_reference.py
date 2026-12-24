@@ -77,6 +77,8 @@ def parse_operational_reference_csv(data: bytes) -> tuple[list[dict[str, str]], 
     try:
         reader = csv.DictReader(io.StringIO(text))
         headers = [str(header or "").strip() for header in (reader.fieldnames or [])]
+        # Rows must be read under the same trimmed names that are matched below.
+        reader.fieldnames = headers
         mapped = _header_map(headers)
         if "activity_code" not in mapped:
             raise ValueError("Operational reference CSV is missing required Activity Code column.")
