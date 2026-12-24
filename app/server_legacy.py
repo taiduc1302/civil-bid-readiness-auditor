@@ -137,6 +137,24 @@ def _unclear_columns_note(headers: list[str]) -> str:
     return note
 
 
+def _sheet_without_a_tick(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str, str]]) -> dict[str, list[dict[str, str]]]:
+    """Select the only sheet of a workbook although its include box is not ticked.
+
+    With several sheets the boxes decide. A field that several columns fit needs the
+    reviewer as well: the mapping page says that such a sheet is not included yet.
+    """
+    still_open = []
+    for sheet, rows in sheets.items():
+        headers = [header for header in rows[0] if not header.startswith("__")]
+        still_open += [f"sheet {sheet}, {field}: {', '.join(names)}" for field, names in _fields_to_choose(headers).items() if not mappings[sheet].get(field)]
+    if len(sheets) == 1 and not still_open and all(mapping.get(field) for mapping in mappings.values() for field in REQUIRED_FIELDS):
+        return dict(sheets)
+    message = "Select at least one sheet with all required mappings."
+    if still_open:
+        message += f" More than one column fits a field, and none was chosen: {'; '.join(still_open)}. Go back, map the one that applies, then tick 'Include this sheet in the audit'."
+    raise InputError(message)
+
+
 def mapping_page(token: str, session: dict) -> bytes:
     blocks: list[str] = []
     for sheet, rows in session["sheets"].items():
@@ -296,9 +314,7 @@ class Handler(BaseHTTPRequestHandler):
                         if form.get(f"include__{encoded}", [""])[0] == "1":
                             selected[sheet] = rows
                     if not selected:
-                        selected = {sheet: rows for sheet, rows in session["sheets"].items() if all(mappings.get(sheet, {}).get(field) for field in REQUIRED_FIELDS)}
-                    if not selected:
-                        raise InputError("Select at least one sheet with all required mappings.")
+                        selected = _sheet_without_a_tick(session["sheets"], mappings)
                     session["result"] = audit(selected, choices)
                     session["audit_sheets"] = selected
                     session["mappings"] = mappings

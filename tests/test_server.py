@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import http.client
 import re
 import socket
@@ -192,6 +193,58 @@ class ServerTests(unittest.TestCase):
         status, _, body = self.request("POST", "/audit", form, {"Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(form))})
         self.assertEqual(status, 200)
         self.assertIn(b"Rows reviewed:</strong> 1", body)
+
+    def mapping_form(self, text):
+        """Upload a CSV and return what a browser submits from the untouched mapping page."""
+        boundary = "----mapping-form"
+        payload = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"estimate\"; filename=\"e.csv\"\r\nContent-Type: text/csv\r\n\r\n{text}\r\n--{boundary}--\r\n").encode()
+        headers = {"Content-Type": f'multipart/form-data; boundary="{boundary}"', "Content-Length": str(len(payload))}
+        page = html.unescape(self.request("POST", "/prepare", payload, headers)[2].decode())
+        fields = {"token": re.search(r"name='token' value='([^']+)'", page).group(1)}
+        for name, options in re.findall(r"<select name='(map__[^']+)'>(.*?)</select>", page, re.S):
+            selected = re.search(r"<option value='([^']*)' selected>", options)
+            fields[name] = selected.group(1) if selected else ""
+        fields.update((name, "1") for name in re.findall(r"name='(include__[^']+)' value='1' checked>", page))
+        return fields
+
+    def run_audit(self, fields):
+        encoded = urlencode(fields).encode()
+        status, _, body = self.request("POST", "/audit", encoded, {"Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(encoded))})
+        return status, html.unescape(body.decode())
+
+    def test_a_sheet_that_waits_for_a_choice_is_not_audited_without_a_tick(self):
+        rows = "10,1,EXC,Labor,Dig,5,HR,9\n20,2,EXC,Labor,Dig,8,HR,9"
+        for header, field, columns in (
+            ("Bid Item,Bid Item,Activity,Resource Type,Description,Quantity,Unit,Rate", "bid_item", ("Bid Item (column 1)", "Bid Item (column 2)")),
+            ("Bid Item,Activity,Activity,Resource Type,Description,Quantity,Unit,Rate", "activity", ("Activity (column 2)", "Activity (column 3)")),
+            ("Bid Item,Activity,Resource Type,Resource Type,Description,Quantity,Unit,Rate", "resource_type", ("Resource Type (column 3)", "Resource Type (column 4)")),
+        ):
+            with self.subTest(field=field):
+                fields = self.mapping_form(f"{header}\n{rows}")
+                self.assertNotIn("include__e", fields)
+                self.assertEqual(fields[f"map__e__{field}"], "")
+                status, body = self.run_audit(fields)
+                self.assertEqual(status, 400)
+                self.assertIn(f"{field}: {', '.join(columns)}", body)
+                self.assertIn("tick 'Include this sheet in the audit'", body)
+                self.assertNotIn("result", SESSIONS[fields["token"]])
+                # The choice alone is enough, and a tick without it says that no column applies.
+                self.assertEqual(self.run_audit({**fields, f"map__e__{field}": columns[0]})[0], 200)
+                self.assertEqual(self.run_audit({**fields, "include__e": "1"})[0], 200)
+
+    def test_with_several_sheets_only_ticked_ones_are_audited(self):
+        row = {"Description": "Pipe", "Quantity": "2", "Unit": "EA", "Rate": "10", "__source_row": "2"}
+        token = "no-sheet-ticked-test"
+        SESSIONS[token] = {"filename": "book.xlsx", "created": time.monotonic(), "sheets": {"Estimate": [row], "Alternate": [row]}}
+        fields = {"token": token}
+        for sheet in ("Estimate", "Alternate"):
+            fields.update({f"map__{sheet}__{name.casefold()}": name for name in ("Description", "Quantity", "Unit", "Rate")})
+        status, body = self.run_audit(fields)
+        self.assertEqual(status, 400)
+        self.assertIn("Select at least one sheet", body)
+        self.assertNotIn("result", SESSIONS[token])
+        self.assertEqual(self.run_audit({**fields, "include__Estimate": "1"})[0], 200)
+        self.assertEqual(SESSIONS[token]["result"]["sheets_reviewed"], ["Estimate"])
 
     def test_expired_export_returns_safe_error(self):
         status, _, body = self.request("GET", "/export/findings?token=not-a-session")

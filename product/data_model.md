@@ -16,7 +16,7 @@
 | `resource_type` | no | resource type, resource class, cost type |
 | `resource_code` | no | resource code, resource id, resource no, resource number |
 
-If several columns fit a required field, for example `Quantity` and `Qty`, or two columns named `Rate`, none is preselected: the mapping page names them all, and the sheet stays out until the reviewer has chosen. The file cannot show which one applies, and a weaker name never stands in: with two `Description` columns, `Item` is not taken for the description. An optional field is left open only when its first accepted name occurs more than once. If an optional field has two different names, for example `Amount` and `Total`, the first name in the table is preselected without a remark, so check it.
+If several columns fit a required field, for example `Quantity` and `Qty`, or two columns named `Rate`, none is preselected: the mapping page names them all, and the sheet stays out until the reviewer has chosen; an audit without that choice is refused. The file cannot show which one applies, and a weaker name never stands in: with two `Description` columns, `Item` is not taken for the description. An optional field is left open only when its first accepted name occurs more than once. If an optional field has two different names, for example `Amount` and `Total`, the first name in the table is preselected without a remark, so check it.
 
 Rows retain original text values and a private `__source_row` parser field; published findings use `sheet` and `row` evidence fields. Supported numeric values are finite base-10 decimals and may include currency symbols, commas, and percent signs. `NaN`, `Infinity`, and `-Infinity` are invalid; formula text is not executed or evaluated.
 

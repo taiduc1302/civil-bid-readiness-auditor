@@ -29,7 +29,7 @@ Automatic detection is fail-closed. The adapter requires recognized source heade
 - Unit
 - Rate
 
-Matching is case-insensitive and whitespace-normalized only. No fuzzy matching is used. If the signature is incomplete, the adapter does not claim the export is supported; manual generic mapping remains available. If two columns fit one required field, for example `Description` and `Resource Description`, the adapter does not claim the export either: the page names both columns, leaves that field and the sheet unselected, and preselects the other fields. For the four audit fields this holds on every sheet, with or without the signature; see `data_model.md`.
+Matching is case-insensitive and whitespace-normalized only. No fuzzy matching is used. If the signature is incomplete, the adapter does not claim the export is supported; manual generic mapping remains available. If two columns fit one required field, for example `Description` and `Resource Description`, the adapter does not claim the export either: the page names both columns, leaves that field and the sheet unselected, and preselects the other fields. An audit without a choice is refused, and the message names the columns. If neither column is the Bid Item, Activity or Resource Type, tick the sheet and leave the field unmapped. For the four audit fields this holds on every sheet, with or without the signature; see `data_model.md`.
 
 ## Non-goals and safety boundaries
 
