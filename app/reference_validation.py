@@ -80,7 +80,7 @@ def _text(value: Any) -> str:
     return "" if value is None else str(value).strip()
 
 
-def _names_resource(value: Any) -> bool:
+def _is_code(value: Any) -> bool:
     """False for a blank and for a placeholder: N/A, or signs without a letter or digit."""
     text = _text(value)
     return any(char.isalnum() for char in text) and "".join(text.casefold().split()).lstrip("#") != "n/a"
@@ -110,8 +110,9 @@ def validate_code(code: Any, unit: Any, reference_index: dict[str, dict[str, str
     """Validate one exported code against a governed exact-code reference."""
     raw_code = _text(code)
     raw_unit = _text(unit)
-    if not raw_code:
-        return {"status": "NOT_CHECKED", "code": "", "reference_code": "", "reference_unit": "", "message": "No source code supplied."}
+    if not _is_code(raw_code):
+        message = "No source code supplied; the entry is a placeholder, not a code." if raw_code else "No source code supplied."
+        return {"status": "NOT_CHECKED", "code": raw_code, "reference_code": "", "reference_unit": "", "message": message}
 
     reference = reference_index.get(normalize_name(raw_code))
     if reference is None:
@@ -172,7 +173,7 @@ def validate_export_rows(
             # parent Activity's (BCY, M, ...): only the code is checked, and the
             # message says so. A type alone does not make a resource row: exports of
             # Activities have a Cost Type too, and their units must be compared.
-            names_resource = any(_names_resource(row.get(key)) for key in ("resource_code", "Resource Code"))
+            names_resource = any(_is_code(row.get(key)) for key in ("resource_code", "Resource Code"))
             check = validate_code(activity_code, "" if names_resource else unit, activity_reference)
             if names_resource and check["status"] == "MATCH":
                 check["message"] = RESOURCE_ROW_MESSAGE

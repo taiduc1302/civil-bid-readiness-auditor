@@ -176,15 +176,25 @@ class GovernedReferenceValidationTests(unittest.TestCase):
                 self.assertEqual(check["status"], "MATCH")
                 self.assertIn("unit was not compared because it belongs to the resource", check["message"])
 
-    def test_a_placeholder_is_not_a_resource_code(self):
+    def checks_of_a_resource_entry(self, entry):
         activity = build_reference_index([{"activity_code": "EXC", "unit": "BCY"}], "activity_code")
-        for entry, status in (
-            ("N/A", "UNIT_MISMATCH"), ("n / a", "UNIT_MISMATCH"), ("#N/A", "UNIT_MISMATCH"), ("-", "UNIT_MISMATCH"),
-            ("--", "UNIT_MISMATCH"), ("NA", "MATCH"), ("0", "MATCH"),  # these two can be real codes
-        ):
+        resource = build_reference_index([{"resource_code": "EQ-1", "unit": "HR"}], "resource_code")
+        return validate_export_rows([{"activity": "EXC", "unit": "HR", "resource_code": entry}], activity, resource)
+
+    def test_a_placeholder_is_no_code_in_both_checks(self):
+        for entry in ("N/A", "n / a", "#N/A", "-", "--", "?"):
             with self.subTest(entry=entry):
-                check = validate_export_rows([{"activity": "EXC", "unit": "HR", "resource_code": entry}], activity, None)[0]
-                self.assertEqual(check["status"], status)
+                of_activity, of_resource = self.checks_of_a_resource_entry(entry)
+                self.assertEqual(of_activity["status"], "UNIT_MISMATCH")
+                self.assertEqual((of_resource["status"], of_resource["code"]), ("NOT_CHECKED", entry))
+                self.assertIn("placeholder", of_resource["message"])
+                as_activity = validate_code(entry, "HR", build_reference_index([{"activity_code": "EXC", "unit": "BCY"}], "activity_code"))
+                self.assertEqual(as_activity["status"], "NOT_CHECKED")
+
+    def test_an_entry_that_can_be_a_real_code_is_one(self):
+        for entry in ("NA", "0"):
+            with self.subTest(entry=entry):
+                self.assertEqual([item["status"] for item in self.checks_of_a_resource_entry(entry)], ["MATCH", "NO_MATCH"])
 
     def test_bundled_demo_has_no_activity_unit_mismatch(self):
         activity = build_reference_index(self.read_csv("synthetic_activity_reference.csv"), "activity_code")
