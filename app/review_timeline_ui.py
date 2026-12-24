@@ -5,7 +5,8 @@ import html
 import threading
 from contextlib import contextmanager
 from email import policy
-from email.parser import BytesParser
+from email.message import EmailMessage
+from email.parser import BytesHeaderParser
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,31 @@ def _timeline_request_guard(handler: Any):
 
 
 
+def _split_form_data(content_type: str, raw: bytes) -> list[tuple[EmailMessage, bytes]]:
+    """Split a multipart/form-data body into (part headers, content), copying each file once.
+
+    The email parser decodes the whole body to text and needs about nine times its
+    size in memory, which is several gigabytes at the aggregate Timeline limit.
+    """
+    parser = BytesHeaderParser(policy=policy.default)
+    boundary = parser.parsebytes(f"Content-Type: {content_type}\r\n\r\n".encode()).get_boundary()
+    if not boundary:
+        raise ValueError("boundary is missing")
+    delimiter = b"--" + boundary.encode("ascii")
+    if not raw.startswith(delimiter):
+        raise ValueError("opening boundary is missing")
+    parts: list[tuple[EmailMessage, bytes]] = []
+    position = len(delimiter)
+    while raw[position:position + 2] != b"--":
+        if raw[position:position + 2] != b"\r\n":
+            raise ValueError("boundary line is malformed")
+        header_end = raw.index(b"\r\n\r\n", position)
+        end = raw.index(b"\r\n" + delimiter, header_end + 4)
+        parts.append((parser.parsebytes(raw[position + 2:header_end + 4]), raw[header_end + 4:end]))
+        position = end + 2 + len(delimiter)
+    return parts
+
+
 def _timeline_multipart_message(handler: Any):
     """Parse a bounded multi-bundle request without inheriting the legacy 26 MB cap."""
     content_type = handler.headers.get("Content-Type", "")
@@ -73,19 +99,15 @@ def _timeline_multipart_message(handler: Any):
     if len(raw) != length:
         raise _server.InputError("Review Timeline upload request ended before its declared Content-Length.")
     try:
-        message = BytesParser(policy=policy.default).parsebytes(
-            f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode() + raw
-        )
+        message = _split_form_data(content_type, raw)
     except Exception as exc:
         raise _server.InputError("Upload request contains malformed multipart form data.") from exc
-    if not message.is_multipart():
-        raise _server.InputError("Upload request contains malformed multipart form data.")
     return message
 
 
-def _read_delta_exports(message: Any) -> list[tuple[str, bytes]]:
+def _read_delta_exports(message: list[tuple[EmailMessage, bytes]]) -> list[tuple[str, bytes]]:
     uploads: list[tuple[str, bytes]] = []
-    for part in message.iter_parts():
+    for part, payload in message:
         if part.get_content_disposition() != "form-data":
             continue
         if part.get_param("name", header="content-disposition") != "delta_export":
@@ -96,10 +118,6 @@ def _read_delta_exports(message: Any) -> list[tuple[str, bytes]]:
         safe_name = Path(filename).name
         if Path(safe_name).suffix.casefold() != ".zip":
             raise _server.InputError("Every Review Timeline input must be a Delta evidence ZIP.")
-        payload = part.get_payload(decode=True)
-        if payload is None:
-            content = part.get_content()
-            payload = content.encode(part.get_content_charset() or "utf-8") if isinstance(content, str) else bytes(content)
         if not payload:
             raise _server.InputError("Review Timeline Delta evidence ZIPs cannot be blank.")
         if len(payload) > MAX_DELTA_EXPORT_BYTES:
@@ -107,7 +125,7 @@ def _read_delta_exports(message: Any) -> list[tuple[str, bytes]]:
             raise _server.InputError(
                 f"Each Review Timeline Delta evidence ZIP must be at most {max_mib} MB."
             )
-        uploads.append((safe_name, bytes(payload)))
+        uploads.append((safe_name, payload))
     if len(uploads) < MIN_TIMELINE_DELTAS:
         raise _server.InputError(f"Choose at least {MIN_TIMELINE_DELTAS} Review Delta evidence ZIPs.")
     if len(uploads) > MAX_TIMELINE_DELTAS:

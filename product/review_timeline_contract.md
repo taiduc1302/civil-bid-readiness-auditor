@@ -12,7 +12,7 @@ One local request accepts **2–10** `civil-estimate-review-delta-export` v1 ZIP
 
 Every bundle is independently processed through the existing strict `verify_review_delta_export()` contract before any lineage, counts, or detail rows are used. Uploaded bytes are held only for the request and are not added to `SESSIONS` or written to disk by the application.
 
-Each Delta ZIP is bounded by the Delta verifier's existing **50 MB** compressed-bundle limit. Because a valid Timeline request may contain several valid Delta bundles, `/review-timeline` uses a dedicated multipart parser with an aggregate bound of **502 MB including form overhead** instead of the legacy general **26 MB** upload cap. This larger request envelope does not relax the Delta verifier's per-bundle/member/uncompressed limits: each bundle must still pass independent verification before it contributes any evidence.
+Each Delta ZIP is bounded by the Delta verifier's existing **50 MB** compressed-bundle limit. Because a valid Timeline request may contain several valid Delta bundles, `/review-timeline` uses a dedicated multipart parser with an aggregate bound of **502 MB including form overhead** instead of the legacy general **26 MB** upload cap. This larger request envelope does not relax the Delta verifier's per-bundle/member/uncompressed limits: each bundle must still pass independent verification before it contributes any evidence. The request body is held in memory while it is split into its files, so parsing needs about twice the request size; the bundles are then verified one after another.
 
 ## Ordering authority
 
