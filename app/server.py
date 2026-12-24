@@ -37,6 +37,7 @@ from review_filters import (
 )
 from review_guidance import review_attention_summary
 from review_package import build_review_package, verify_review_package
+from review_view_context import view_filters
 
 _LEGACY_TITLE = b"Civil Bid Readiness Auditor"
 _PUBLIC_TITLE = b"Civil Estimate Review Auditor"
@@ -70,9 +71,9 @@ def package_verification_page(result: dict | None = None, filename: str = "", er
     return _server.page("Review package verification", verification_page_body(result, filename, error))
 
 
-def _render_review_page(title: str, body: str) -> bytes:
+def _render_review_page(title: str, body: str, view_query: str = "") -> bytes:
     """Render one findings/review page under stable internal page identity."""
-    with page_context(PAGE_KIND_REVIEW_FINDINGS):
+    with page_context(PAGE_KIND_REVIEW_FINDINGS, view_query):
         return _server.page(title, body)
 
 
@@ -187,7 +188,7 @@ def _filter_controls(token: str, result: dict, filters: dict[str, str], visible:
 def _attention_panel(token: str, summary: dict, filters: dict[str, str]) -> str:
     open_url = _result_url(token, filters, severity="", review_status="Open", rule_id="", sheet="", q="")
     correction_url = _result_url(token, filters, severity="", review_status="Needs correction", rule_id="", sheet="", q="")
-    reference_url = _result_url(token, filters, ref_status="Exceptions") + "#references"
+    reference_url = _result_url(token, filters, ref_status="Exceptions", ref_type="", ref_q="") + "#references"
     return f"""<section class='card' id='attention' tabindex='-1' aria-labelledby='attention-heading'>
 <h2 id='attention-heading'>Review attention summary</h2>
 <div class='metrics'>
@@ -270,7 +271,8 @@ def findings_page(token: str, session: dict, message: str = "", filters: dict[st
     ).replace("<h2>Governed reference validation</h2>", "<h2 id='references-heading'>Governed reference validation</h2>", 1)
     navigation = "<nav class='skip-links' aria-label='Review page navigation'><a href='#attention'>Skip to attention summary</a><a href='#filters'>Skip to filters</a><a href='#findings'>Skip to findings</a><a href='#references'>Skip to references</a></nav>"
     body = f"""{_ACCESSIBILITY_STYLE}{navigation}{alert}{archived_panel}<div class='notice'><strong>{html.escape(metrics['status'])}.</strong> Deterministic review prompts only; this is not a bid certification.</div><section class='card'><div class='metrics'><div class='metric'><strong>{metrics['affected_rows']} / {result['rows_reviewed']}</strong><br>Affected rows ({metrics['affected_row_percent']}%)</div><div class='metric'><strong>{metrics['priority_rows']}</strong><br>Critical/high-priority rows</div><div class='metric'><strong>{metrics['finding_count']}</strong><br>Total findings</div><div class='metric'><strong>{result['score']}/100</strong><br>Legacy score</div></div><p><strong>Rows reviewed:</strong> {result['rows_reviewed']} &nbsp; <strong>Review-status score:</strong> {result['score']}/100 (legacy) &nbsp; <strong>Sheets:</strong> {html.escape(', '.join(result['sheets_reviewed']))}</p><p>Critical: {counts['Critical']} | High: {counts['High']} | Medium: {counts['Medium']} | Low: {counts['Low']}</p><p><strong>Human review:</strong> {review_summary}</p><p>{html.escape(result['score_explanation'])}</p><p><a class='button' href='/export/package?token={token}'>Download review package ZIP</a> <a class='button' href='/export/findings?token={token}'>Download findings CSV</a> <a class='button' href='/export/review?token={token}'>Download review CSV</a> <a class='button' href='/export/summary?token={token}'>Download management summary HTML</a> <a href='/'>{html.escape(start_audit_label)}</a></p></section>{attention_html}{controls}<section class='card' id='findings' tabindex='-1' aria-labelledby='findings-heading'><h2 id='findings-heading'>Findings review</h2><p>Review state is temporary and local to this session. It does not alter the original estimate, deterministic findings, severity, or score. Suppressed findings require a reason.</p><form action='/review' method='post'><input type='hidden' name='token' value='{html.escape(token, quote=True)}'><div style='overflow:auto'><table aria-describedby='findings-caption'><caption id='findings-caption'>Visible deterministic findings and human review controls</caption><thead><tr><th>Severity</th><th>Rule</th><th>Sheet</th><th>Row</th><th>Field</th><th>Finding</th><th>Evidence</th><th>Recommended action</th><th>Review status</th><th>Reason / note</th></tr></thead><tbody>{rows}</tbody></table></div><p><button type='submit'>Save visible review states</button> <a href='#filters'>Back to filters</a></p></form></section>{reference_html}"""
-    return _render_review_page(page_title, body)
+    view_query = urlencode({key: value for key, value in filters.items() if value})
+    return _render_review_page(page_title, body, view_query)
 
 
 _server.findings_page = findings_page
@@ -464,7 +466,12 @@ class Handler(_server.Handler):
                         raise InputError("This temporary audit session expired. Upload the estimate again.")
                     pending = validate_reference_submission(session, uploads, revisions)
                     session.update(pending)
-                    rendered = findings_page(token, session, "Governed reference validation completed using the explicitly supplied CSV file(s). Evidence metadata was recorded for this temporary session.")
+                    rendered = findings_page(
+                        token,
+                        session,
+                        "Governed reference validation completed using the explicitly supplied CSV file(s). Evidence metadata was recorded for this temporary session.",
+                        filters=view_filters(parsed.query),
+                    )
                 self.send_html(rendered)
             except (InputError, ValueError) as exc:
                 self.send_html(home(str(exc)), HTTPStatus.BAD_REQUEST)

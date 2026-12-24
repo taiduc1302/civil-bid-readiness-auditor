@@ -103,9 +103,9 @@ def install_operational_reference_ui() -> None:
             pending["operational_source_fingerprint"] = operational_source_fingerprint(session)
         return pending
 
-    def operational_panel(token, session):
+    def operational_panel(session, action):
         stale_cleared = _clear_stale_operational_evidence(session)
-        rendered = original_operational_panel(token, session)
+        rendered = original_operational_panel(session, action)
         if stale_cleared and rendered:
             notice = (
                 "<div class='notice'><strong>Previous operational evidence was cleared.</strong> "

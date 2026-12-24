@@ -87,7 +87,7 @@ def _archived_reference_panel(
     )
     if not results:
         return (
-            "<section class='card'><h2>Governed reference evidence</h2>"
+            "<section class='card'><h2 id='references-heading'>Governed reference evidence</h2>"
             f"{notice}<p>No governed reference checks were recorded in this archived snapshot.</p></section>"
         )
 

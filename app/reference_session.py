@@ -5,7 +5,7 @@ from collections import Counter
 import html
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 
 from audit_engine import InputError
 from operational_reference import (
@@ -299,7 +299,7 @@ def _reference_rows(groups: list[tuple[str, list[dict[str, Any]]]]) -> str:
     return "".join(parts) or "<tr><td colspan='8'>No reference checks match the current view.</td></tr>"
 
 
-def _operational_panel(token: str, session: dict[str, Any]) -> str:
+def _operational_panel(session: dict[str, Any], action: str) -> str:
     if "audit_sheets" not in session:
         return ""
     source_fields = _source_operational_fields(session)
@@ -310,7 +310,6 @@ def _operational_panel(token: str, session: dict[str, Any]) -> str:
             "</section>"
         )
 
-    action = f"/references?token={quote(token, safe='')}"
     source_label = ", ".join("Crew Code" if field == "crew_code" else "Production Rate" for field in source_fields)
     form = f"""<form action='{action}' method='post' enctype='multipart/form-data'>
 <p><label>Operational Activity reference CSV <input type='file' name='operational_reference' accept='.csv' required></label><br>
@@ -361,7 +360,9 @@ def reference_panel(
     preserve: dict[str, str] | None = None,
 ) -> str:
     """Render code/unit references plus separate session-only operational evidence."""
-    action = f"/references?token={quote(token, safe='')}"
+    # The upload forms carry the current view so that their answer keeps it.
+    shown = {key: value for key, value in {**(preserve or {}), **(view or {})}.items() if value}
+    action = html.escape("/references?" + urlencode({"token": token, **shown}), quote=True)
     results = session.get("reference_results")
     metadata = session.get("reference_metadata", []) if results else []
     upload_form = f"""<form action='{action}' method='post' enctype='multipart/form-data'>
@@ -379,7 +380,7 @@ def reference_panel(
             "The app does not infer reference authority, replacement codes, or unit conversions.</p>"
             f"{upload_form}</section>"
         )
-        return regular_html + _operational_panel(token, session)
+        return regular_html + _operational_panel(session, action)
 
     view = {
         "ref_status": str((view or {}).get("ref_status", "Exceptions") or "Exceptions"),
@@ -411,4 +412,4 @@ def reference_panel(
 <p><a class='button' href='/export/references?token={html.escape(token, quote=True)}'>Download reference checks CSV</a></p>
 <div style='overflow:auto'><table><caption>Visible governed reference checks</caption><thead><tr><th>Status</th><th>Type</th><th>Sheet</th><th>Row</th><th>Source code</th><th>Reference code</th><th>Reference unit</th><th>Message</th></tr></thead><tbody>{rows}</tbody></table></div>
 <h3>Replace / rerun references</h3>{upload_form}</section>"""
-    return regular_html + _operational_panel(token, session)
+    return regular_html + _operational_panel(session, action)

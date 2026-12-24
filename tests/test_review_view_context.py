@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import html
 import http.client
 import re
 import sys
 import threading
 import unittest
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
@@ -130,9 +131,39 @@ class ReviewViewContextServerTests(unittest.TestCase):
         query = self.view_query()
         status, _, body = self.request("GET", f"/results?token={token}&{query}")
         self.assertEqual(status, 200)
-        self.assertIn(b"name='view_query' id='review-view-query'", body)
-        self.assertIn(b"window.location.search", body)
+        self.assertEqual(self.submitted_view(body)["sort_by"], ["source"])
         self.assert_view_preserved(body)
+
+    def submitted_view(self, body: bytes) -> dict:
+        """What the review form will send next, read from the rendered page alone."""
+        value = re.search(rb"name='view_query' id='review-view-query' value='([^']*)'", body).group(1)
+        return parse_qs(html.unescape(value.decode()))
+
+    def test_view_survives_a_second_save_and_bulk_action(self):
+        token, _ = self.audited_sample()
+        query = self.view_query()
+        for _ in range(3):
+            status, _, body = self.post_form("/review", [("token", token), ("view_query", query)])
+            self.assertEqual(status, 200)
+            self.assert_view_preserved(body)
+            query = urlencode(self.submitted_view(body), doseq=True)
+
+        _, _, preview = self.post_form("/bulk-review/preview", [
+            ("token", token), ("bulk_id", "1"), ("bulk_status", "Reviewed"), ("bulk_ownership", "yes"), ("view_query", query),
+        ])
+        plan_token = re.search(rb"name='plan_token' value='([^']+)'", preview).group(1).decode()
+        status, _, applied = self.post_form("/bulk-review/apply", [
+            ("token", token), ("plan_token", plan_token), ("confirm_bulk_apply", "yes"),
+        ])
+        self.assertEqual(status, 200)
+        self.assertEqual(self.submitted_view(applied), self.submitted_view(body))
+
+    def test_view_value_is_escaped(self):
+        token, _ = self.audited_sample()
+        search = "'><script>alert(1)</script>"
+        _, _, body = self.request("GET", f"/results?{urlencode({'token': token, 'q': search})}")
+        self.assertNotIn(b"<script>", body)
+        self.assertEqual(self.submitted_view(body)["q"], [search])
 
     def test_save_visible_review_states_preserves_view(self):
         token, _ = self.audited_sample()

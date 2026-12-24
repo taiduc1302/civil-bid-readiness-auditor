@@ -153,6 +153,7 @@ class ArchivedReviewUiTests(unittest.TestCase):
         self.assertIn(b"Select for bulk", page)
         self.assertIn(b"name='view_query'", page)
         self.assertIn(b"Archived reference evidence only", page)
+        self.assertEqual(page.count(b"id='references-heading'"), 1)
         self.assertNotIn(b"Validate against supplied references", page)
 
         view_query = "severity=High&sort_by=source&ref_status=All&ref_sort=code"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import html
 import http.client
 import io
 import re
@@ -8,7 +9,7 @@ import sys
 import threading
 import unittest
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
@@ -114,6 +115,30 @@ class ServerReferenceViewTests(unittest.TestCase):
         self.assertIn(b"value='NO_MATCH' selected", filtered)
         self.assertIn(b"<td class='NO_MATCH'>", filtered)
         self.assertNotIn(b"<td class='UNIT_MISMATCH'>", filtered)
+
+    def test_replacing_a_reference_keeps_both_views(self):
+        token, _ = self.audited_with_resource_reference()
+        _, _, page = self.request("GET", f"/results?token={token}&severity=Priority&ref_status=All&ref_group=type&ref_q=EQ")
+        reference = ROOT / "samples" / "synthetic_resource_reference.csv"
+        body, headers = self.multipart(files={"resource_reference": (reference.name, reference.read_bytes())}, fields={})
+        actions = {html.unescape(item.decode()) for item in re.findall(rb"<form action='(/references[^']+)'", page)}
+        self.assertEqual(len(actions), 1)
+        status, _, page = self.request("POST", actions.pop(), body, headers)
+        self.assertEqual(status, 200)
+        self.assertIn(b"value='Priority' selected", page)
+        self.assertIn(b"name='ref_status' value='All'", page)
+        self.assertIn(b"name='ref_group' value='type'", page)
+        self.assertIn(b"name='ref_q' value='EQ'", page)
+
+    def test_attention_link_shows_every_reference_exception(self):
+        token, _ = self.audited_with_resource_reference()
+        _, _, page = self.request("GET", f"/results?token={token}&ref_type=activity&ref_q=nothing&severity=Priority")
+        link = html.unescape(re.search(rb"<a href='([^']+)'>View reference exceptions</a>", page).group(1).decode())
+        query = parse_qs(urlparse(link).query)
+        self.assertEqual(query["ref_status"], ["Exceptions"])
+        self.assertEqual(query["severity"], ["Priority"])
+        self.assertNotIn("ref_type", query)
+        self.assertNotIn("ref_q", query)
 
     def test_reference_view_composes_with_findings_view(self):
         token, _ = self.audited_with_resource_reference()
