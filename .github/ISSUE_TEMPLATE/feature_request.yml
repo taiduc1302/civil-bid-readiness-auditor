@@ -6,7 +6,7 @@ body:
     id: need
     attributes:
       label: Estimating workflow need
-      description: What bid-readiness gap or repetitive task should this solve?
+      description: What estimate-review gap or repetitive task should this solve?
     validations:
       required: true
   - type: textarea
