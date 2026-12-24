@@ -2,9 +2,9 @@
 
 This module never invents codes or repairs estimate values. It reports whether
 exported Activity/Resource codes are found in a governed reference snapshot and
-whether explicitly supplied Resource units agree after conservative UOM
-normalization. Activity units are not compared: an export row carries the unit of
-its resource, not of its parent Activity.
+whether explicitly supplied units agree after conservative UOM normalization. The
+unit of a row that names a resource belongs to that resource, so it is compared
+with the Resource reference only; the unit of a row without one is the Activity's.
 """
 from __future__ import annotations
 
@@ -17,9 +17,21 @@ from audit_engine import normalize_name, normalize_unit
 
 REFERENCE_STATUSES = ("MATCH", "UNIT_MISMATCH", "NO_MATCH", "NOT_CHECKED")
 MAX_REFERENCE_BYTES = 5 * 1024 * 1024
-ACTIVITY_MATCH_MESSAGE = (
-    "Exact governed Activity code match; the unit was not compared because the exported unit belongs to the resource row."
+RESOURCE_ROW_MESSAGE = (
+    "Exact governed Activity code match; the unit was not compared because it belongs to the resource that this row names."
 )
+ACTIVITY_MISMATCH_MESSAGE = (
+    "Source unit differs from the supplied Activity unit; no conversion was attempted. "
+    "The row names no resource, so its unit was taken as the Activity's."
+)
+
+
+def refuse_repeated_columns(headers: Iterable[str], used: Iterable[str]) -> None:
+    """Refuse a column that is read and occurs twice; the last one would win without a word."""
+    names = [normalize_name(header) for header in headers]
+    for column in used:
+        if names.count(normalize_name(column)) > 1:
+            raise ValueError(f"Reference CSV has more than one column named {column}. Keep the one that applies.")
 
 
 def parse_reference_csv(data: bytes, code_field: str) -> list[dict[str, str]]:
@@ -43,6 +55,7 @@ def parse_reference_csv(data: bytes, code_field: str) -> list[dict[str, str]]:
         missing = [name for name in required if name not in normalized]
         if missing:
             raise ValueError(f"Reference CSV is missing required columns: {', '.join(sorted(missing))}")
+        refuse_repeated_columns(headers, (code_field, "unit", "description"))
         code_header = normalized[code_key]
         unit_header = normalized["unit"]
         description_header = normalized.get("description")
@@ -147,12 +160,17 @@ def validate_export_rows(
         unit = row.get("unit", row.get("Unit", ""))
         if activity_reference is not None:
             activity_code = row.get("activity", row.get("Activity Code", ""))
-            # The exported unit describes the resource row (HR, EA, ...), not its
-            # parent Activity (BCY, M, ...). No Activity unit is exported, so only
-            # the code is checked and the message says that the unit was not.
-            check = validate_code(activity_code, "", activity_reference)
-            if check["status"] == "MATCH":
-                check["message"] = ACTIVITY_MATCH_MESSAGE
+            # In a resource row the unit (HR, EA, ...) is the resource's, not its
+            # parent Activity's (BCY, M, ...): only the code is checked, and the
+            # message says so. A row that names no resource has its own unit.
+            names_resource = any(
+                _text(row.get(key)) for key in ("resource_code", "Resource Code", "resource_type", "Resource Type")
+            )
+            check = validate_code(activity_code, "" if names_resource else unit, activity_reference)
+            if names_resource and check["status"] == "MATCH":
+                check["message"] = RESOURCE_ROW_MESSAGE
+            elif check["status"] == "UNIT_MISMATCH":
+                check["message"] = ACTIVITY_MISMATCH_MESSAGE
             results.append({"sheet": sheet, "source_row": source_row, "reference_type": "activity", **check})
         if resource_reference is not None:
             resource_code = row.get("resource_code", row.get("Resource Code", ""))

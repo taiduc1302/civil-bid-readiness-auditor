@@ -92,6 +92,15 @@ class GovernedReferenceValidationTests(unittest.TestCase):
         self.assertEqual(rows, [{"activity_code": "EXC", "description": "Common excavation", "unit": "BCY"}])
         self.assertIn("exc", build_reference_index(rows, "activity_code"))
 
+    def test_reference_csv_with_two_columns_of_one_name_is_rejected(self):
+        for header in ("resource_code,unit,unit ", "resource_code,unit,Unit", "resource_code, resource_code,unit",
+                       "resource_code,description,unit,description "):
+            with self.subTest(header=header):
+                with self.assertRaisesRegex(ValueError, "more than one"):
+                    parse_reference_csv((header + "\n" + "EQ-1,HR,EA,x\n").encode(), "resource_code")
+        rows = parse_reference_csv(b"resource_code,unit,notes,notes \nEQ-1,HR,a,b\n", "resource_code")
+        self.assertEqual(rows[0]["unit"], "HR")  # a column that is not read may repeat
+
     def test_reference_csv_with_an_open_quote_is_rejected(self):
         data = b'resource_code,unit\n"EQ-1,HR\nEQ-2,EA\n'
         with self.assertRaisesRegex(ValueError, "could not be read"):
@@ -140,6 +149,31 @@ class GovernedReferenceValidationTests(unittest.TestCase):
         self.assertEqual([item["status"] for item in wrong_resource_unit], ["MATCH", "UNIT_MISMATCH"])
         unknown = validate_export_rows([{**row, "activity": "NOPE"}], activity, None)
         self.assertEqual(unknown[0]["status"], "NO_MATCH")
+
+    def test_unit_of_a_row_without_a_resource_is_compared_with_the_activity_unit(self):
+        activity = build_reference_index([{"activity_code": "EXC", "unit": "BCY"}], "activity_code")
+        rows = {
+            "no resource column in the export": {"activity": "EXC", "unit": "HR"},
+            "resource columns, both blank in this row": {"activity": "EXC", "unit": "HR", "resource_code": "", "resource_type": " "},
+            "source header names": {"Activity Code": "EXC", "Unit": "HR"},
+        }
+        for case, row in rows.items():
+            with self.subTest(case=case):
+                check = validate_export_rows([row], activity, None)[0]
+                self.assertEqual((check["status"], check["reference_unit"]), ("UNIT_MISMATCH", "BCY"))
+                self.assertIn("names no resource", check["message"])
+        same = validate_export_rows([{"activity": "EXC", "unit": "BCY"}], activity, None)[0]
+        self.assertEqual((same["status"], same["message"]), ("MATCH", "Exact governed reference match."))
+        blank = validate_export_rows([{"activity": "EXC", "unit": ""}], activity, None)[0]
+        self.assertIn("not compared because the export row has no unit", blank["message"])
+
+    def test_either_resource_field_marks_a_resource_row(self):
+        activity = build_reference_index([{"activity_code": "EXC", "unit": "BCY"}], "activity_code")
+        for field in ("resource_code", "resource_type", "Resource Code", "Resource Type"):
+            with self.subTest(field=field):
+                check = validate_export_rows([{"activity": "EXC", "unit": "HR", field: "EQ-1"}], activity, None)[0]
+                self.assertEqual(check["status"], "MATCH")
+                self.assertIn("unit was not compared because it belongs to the resource", check["message"])
 
     def test_bundled_demo_has_no_activity_unit_mismatch(self):
         activity = build_reference_index(self.read_csv("synthetic_activity_reference.csv"), "activity_code")

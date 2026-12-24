@@ -4,12 +4,12 @@ This layer checks exported Activity and Resource codes against an explicitly sup
 
 ## What it can report
 
-- `MATCH` — exact code exists. For a Resource check, the supplied UOM is also compatible after conservative spelling normalization; if the reference or the export row has no unit, the message says that the unit was not compared. For an Activity check, only the code was compared.
-- `UNIT_MISMATCH` — Resource checks only: exact code exists but supplied UOM differs; no conversion is attempted.
+- `MATCH` — exact code exists. The supplied UOM is also compatible after conservative spelling normalization, unless the message says that the unit was not compared: the reference or the export row has no unit, or an Activity check met a row that names a resource.
+- `UNIT_MISMATCH` — exact code exists but supplied UOM differs; no conversion is attempted.
 - `NO_MATCH` — supplied code is absent from the governed reference snapshot.
 - `NOT_CHECKED` — no source code was supplied.
 
-The unit in an export row belongs to the resource (for example `HR` for an excavator), not to its parent Activity (for example `BCY`). The validator therefore never compares it with the Activity reference unit, and every matching Activity check states that the unit was not compared.
+The unit in a row that names a resource (a Resource Code or a Resource Type) belongs to that resource, for example `HR` for an excavator, not to its parent Activity, for example `BCY`. The validator does not compare it with the Activity reference unit, and the Activity check states that. A row without a resource, as in an export that holds only Activities, has its unit compared with the Activity reference unit.
 
 ## Governance rules
 

@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable
 
 from audit_engine import normalize_name
+from reference_validation import refuse_repeated_columns
 
 
 OPERATIONAL_STATUSES = (
@@ -85,6 +86,7 @@ def parse_operational_reference_csv(data: bytes) -> tuple[list[dict[str, str]], 
         available = tuple(field for field in ("crew_code", "production_rate") if field in mapped)
         if not available:
             raise ValueError("Operational reference CSV must include Crew Code and/or Production Rate.")
+        refuse_repeated_columns(headers, mapped.values())
         rows: list[dict[str, str]] = []
         explicit_operational_value = False
         for source in reader:
