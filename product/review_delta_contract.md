@@ -10,6 +10,8 @@ Before comparison, both packages must pass the existing ZIP/integrity and semant
 
 The comparator must never claim that a changed finding, human disposition, or reference result is an improvement, regression, approval, or bid-readiness signal. It reports evidence drift only.
 
+Each package may hold at most **1000 findings and 1000 reference checks**, the same limit as archived continuation. A larger package can still be verified, but it cannot be compared and the page says so.
+
 ## Finding comparison
 
 Findings are aligned by the deterministic anchor `(sheet, row, rule_id, field)`. Duplicate anchors fail closed because an ambiguous comparison would be misleading.
@@ -63,6 +65,8 @@ Member names, JSON serialization, CSV ordering, ZIP member ordering, and ZIP tim
 
 The export does not embed the original review-package ZIPs, original estimate/reference bytes, or session-only Operational Crew/Production evidence. Operational evidence is not part of review-package v1 and therefore is not reconstructed or invented during Review Delta export.
 
+A comparison whose bundle would exceed the verifier's own limits (25 MB per member, 75 MB uncompressed, 50 MB ZIP) is refused at export.
+
 Export creation fails closed unless the comparison continues to assert `session_created=false`, `re_audit_performed=false`, `correctness_inferred=false`, `readiness_inferred=false`, and `heavybid_import_validated=false`.
 
 ## Independent portable-export verification
@@ -91,7 +95,7 @@ After ZIP structure checks, `integrity.json` must exactly describe every non-int
 
 From that canonical JSON evidence, the verifier deterministically regenerates the expected manifest and all three CSVs and requires exact agreement with the archived bytes. It also requires the supported README safety text. Therefore a bundle that has merely been internally re-hashed after altering counts, change types, anchors, manifest fields, or CSV evidence fails closed.
 
-Successful verification returns only bounded escaped preview evidence plus lineage/count metadata. It proves **bundle structure, hashes, and internal semantic consistency only**. It does not prove that either underlying estimate is correct, that either original review package still matches current project/source files, that a reference was authoritative, that any change is an improvement/regression, or that HeavyBid import is valid.
+Successful verification returns only bounded escaped preview evidence plus lineage/count metadata; each previewed text is cut at 500 characters while the ZIP keeps it in full. It proves **bundle structure, hashes, and internal semantic consistency only**. It does not prove that either underlying estimate is correct, that either original review package still matches current project/source files, that a reference was authoritative, that any change is an improvement/regression, or that HeavyBid import is valid.
 
 Session-only Operational Crew/Production evidence remains outside review-package v1 and delta-export v1 and is never reconstructed or inferred during verification.
 

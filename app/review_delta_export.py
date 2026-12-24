@@ -420,6 +420,10 @@ def _validate_comparison_result(result: dict[str, Any]) -> None:
     finding_counts = _counter(result["finding_changes"], _FINDING_CHANGE_TYPES, "finding")
     reference_counts = _counter(result["reference_changes"], _REFERENCE_CHANGE_TYPES, "reference")
     metadata_counts = _counter(result["reference_metadata_changes"], _METADATA_CHANGE_TYPES, "reference metadata")
+    for field in ("finding_counts", "reference_counts", "reference_metadata_counts"):
+        # bool is a subclass of int, and True would equal a recomputed count of 1.
+        if any(type(value) is not int for value in result[field].values()):
+            raise ValueError(f"Review Delta comparison {field} must contain integers only.")
     if result["finding_counts"] != finding_counts:
         raise ValueError("Review Delta comparison finding_counts do not match finding change rows.")
     if result["reference_counts"] != reference_counts:
@@ -437,6 +441,15 @@ def _write_member(book: zipfile.ZipFile, name: str, data: bytes) -> None:
     book.writestr(info, data)
 
 
+def _enforce_export_limits(members: dict[str, bytes]) -> None:
+    """Refuse a bundle that verify_review_delta_export would reject for its size."""
+    for name, data in sorted(members.items()):
+        if len(data) > MAX_DELTA_MEMBER_BYTES:
+            raise ValueError(f"Review Delta evidence cannot be exported: member {name} exceeds the 25 MB verification limit.")
+    if sum(len(data) for data in members.values()) > MAX_DELTA_TOTAL_UNCOMPRESSED_BYTES:
+        raise ValueError("Review Delta evidence cannot be exported: it exceeds the 75 MB uncompressed verification limit.")
+
+
 def build_review_delta_export(result: dict[str, Any]) -> tuple[bytes, str]:
     """Create byte-deterministic portable Review Delta evidence from one comparison result."""
     _validate_comparison_result(result)
@@ -449,11 +462,14 @@ def build_review_delta_export(result: dict[str, Any]) -> tuple[bytes, str]:
         "README.txt": _readme_bytes(),
     }
     members["integrity.json"] = _json_bytes(delta_export_integrity(members))
+    _enforce_export_limits(members)
 
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as book:
         for name in sorted(members):
             _write_member(book, name, members[name])
+    if output.tell() > MAX_DELTA_EXPORT_BYTES:
+        raise ValueError("Review Delta evidence cannot be exported: it exceeds the 50 MB verification limit.")
     return output.getvalue(), "review_delta_evidence_v1.zip"
 
 

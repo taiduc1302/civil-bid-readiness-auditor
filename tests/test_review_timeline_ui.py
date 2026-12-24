@@ -25,6 +25,7 @@ from review_timeline_ui import (
     TimelineBusyError,
     _TIMELINE_HEAVY_ADMISSION,
     _cell,
+    _finding_detail_table,
     _timeline_multipart_message,
     _timeline_request_guard,
 )
@@ -154,6 +155,19 @@ class ReviewTimelineUiTests(unittest.TestCase):
         )
         message = _timeline_multipart_message(handler)
         self.assertTrue(message.is_multipart())
+
+    def test_finding_details_show_the_recommended_action(self):
+        table = _finding_detail_table({
+            "shown": 1, "changed_total": 1, "omitted": 0,
+            "rows": [{
+                "change_type": "EVIDENCE_CHANGED",
+                "evidence_fields_changed": ["recommended_action"],
+                "before": {"severity": "High", "recommended_action": "Confirm quantity."},
+                "after": {"severity": "High", "recommended_action": "Confirm unit."},
+            }],
+        })
+        self.assertIn("recommended_action=Confirm quantity.", table)
+        self.assertIn("recommended_action=Confirm unit.", table)
 
     def test_timeline_multipart_rejects_malformed_aggregate_envelopes_before_evidence_use(self):
         boundary = "----timeline-malformed-test"

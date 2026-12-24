@@ -7,6 +7,7 @@ import sys
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
@@ -24,6 +25,7 @@ from review_delta_export import (
     delta_export_manifest,
     verify_review_delta_export,
 )
+from review_delta_verification import verification_page_body
 from review_package import build_review_package
 
 
@@ -202,6 +204,38 @@ class ReviewDeltaVerificationSemanticTests(unittest.TestCase):
             with self.subTest(change=change):
                 with self.assertRaisesRegex(ValueError, message):
                     verify_review_delta_export(self.rewritten(lambda comparison: comparison["later"].update(change)))
+
+    def test_counts_must_be_integers(self):
+        members = self.members()
+        comparison = json.loads(members["review_delta.json"])
+        self.assertEqual(comparison["finding_counts"]["REVIEW_CHANGED"], 1)
+        comparison["finding_counts"]["REVIEW_CHANGED"] = True
+        members["review_delta.json"] = _json_bytes(comparison)
+        members["manifest.json"] = _json_bytes(delta_export_manifest(comparison))
+        with self.assertRaisesRegex(ValueError, "finding_counts"):
+            verify_review_delta_export(self.make_rehashed_zip(members))
+
+    def test_bundle_beyond_the_verifier_limits_is_not_exported(self):
+        comparison = json.loads(self.members()["review_delta.json"])
+        for limit, message in (
+            ("MAX_DELTA_MEMBER_BYTES", "cannot be exported.*member"),
+            ("MAX_DELTA_TOTAL_UNCOMPRESSED_BYTES", "cannot be exported.*uncompressed"),
+            ("MAX_DELTA_EXPORT_BYTES", "cannot be exported.*50 MB"),
+        ):
+            with self.subTest(limit=limit), patch(f"review_delta_export.{limit}", 1000):
+                with self.assertRaisesRegex(ValueError, message):
+                    build_review_delta_export(comparison)
+
+    def test_verified_preview_limits_every_text_cell(self):
+        def long_names(comparison):
+            comparison["later"]["package_filename"] = "&" * 200_000
+            row = next(item for item in comparison["finding_changes"] if item["change_type"] != "UNCHANGED")
+            row["anchor"]["sheet"] = row["before"]["sheet"] = row["after"]["sheet"] = "<" * 200_000
+
+        result = verify_review_delta_export(self.rewritten(long_names))
+        page = verification_page_body(result)
+        self.assertLess(len(page), 60_000)
+        self.assertIn("&amp;" * 499 + "…", page)
 
     def test_duplicate_json_keys_are_rejected(self):
         members = self.members()
