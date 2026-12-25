@@ -177,7 +177,8 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
             for sheet, row in locations:
                 add("Medium", "R008", sheet, row, "description", "Exact duplicate item key detected within the same estimate context.", f"{key[0]} at {locations}", "Confirm the repeat is intended or remove the duplicate.")
     for (desc, hierarchy), group in description_groups.items():
-        signatures = {(_legacy.normalize_unit(v.get("unit")), str(_legacy.number(v.get("quantity"))), str(_legacy.number(v.get("rate")))) for _, _, v in group}
+        # Another quantity alone is ordinary: a tax or haul line repeats within one activity.
+        signatures = {(_legacy.normalize_unit(v.get("unit")), str(_legacy.number(v.get("rate")))) for _, _, v in group}
         units = {_legacy.normalize_unit(v.get("unit")) for _, _, v in group if v.get("unit", "").strip()}
         context_label = ", ".join(value for value in hierarchy if value) or "no hierarchy supplied"
         if len(group) > 1 and len(signatures) > 1:

@@ -111,6 +111,13 @@ class AuditEngineTests(unittest.TestCase):
         ]})
         self.assertIn("R009", {item["rule_id"] for item in result["findings"]})
 
+    def test_lines_that_differ_only_in_quantity_do_not_conflict(self):
+        line = {"Description": "Tax 7%", "Unit": "%", "Rate": "0.07", "Bid Item No": "100", "Activity Code": "PIPE"}
+        rows = [{**line, "Quantity": "2000"}, {**line, "Quantity": "1500"}]
+        self.assertEqual(audit({"Rows": rows})["findings"], [])
+        rows[1]["Rate"] = "0.05"
+        self.assertEqual([item["rule_id"] for item in audit({"Rows": rows})["findings"]], ["R009", "R009"])
+
     def test_rate_outliers_are_compared_only_with_peer_unit_and_class(self):
         rows = [
             {"Description": "Excavator A", "Quantity": "1", "Unit": "HR", "Rate": "180", "Resource Type": "Equipment"},
