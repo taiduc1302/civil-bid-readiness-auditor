@@ -16,7 +16,7 @@ def guide_body() -> str:
 </section>
 <section class='card'>
 <h2>2. Confirm mapping, then audit</h2>
-<p>Review Description, Quantity, Unit, and Rate before running the audit. Optional hierarchy/resource mappings stay editable even when preselected.</p>
+<p>Review Description, Quantity, Unit, and Rate before running the audit. Optional hierarchy/resource mappings stay editable even when preselected. If the page offers wrong column names, delete the rows above the header in a copy of the file and upload the copy.</p>
 <p>After audit, focus on affected rows, priority rows, rule evidence, and source row linkage. The legacy score is secondary and is not a certification.</p>
 </section>
 <section class='card'>
@@ -56,7 +56,7 @@ def guide_body() -> str:
 <section class='card'>
 <h2>9. Compare two review cycles with Review Delta</h2>
 <p>Use two exported review-package ZIPs as Earlier and Later snapshots. Review Delta re-verifies both packages, then distinguishes deterministic finding-evidence drift from human review-state changes and separately compares governed reference checks and reference metadata.</p>
-<p>The comparison is descriptive only. Added/removed findings or changed statuses do not mean an estimate improved or worsened, and no audit rules are rerun.</p>
+<p>The comparison is descriptive only. Added/removed findings or changed statuses do not mean an estimate improved or worsened, and no audit rules are rerun. Findings are matched by row number, so lines inserted between the versions make unchanged findings appear as removed and added. Changed quantities, prices and totals are not shown.</p>
 <p><a class='button' href='/compare-review-packages'>Open Review Delta</a></p>
 </section>
 <section class='card'>

@@ -110,7 +110,7 @@ def delta_page_body(result: dict[str, Any] | None = None, error: str = "") -> st
     return f"""{alert}{output}
 <section class='card'>
 <h2>Compare two review snapshots</h2>
-<p>Choose an earlier and later review-package ZIP. Both packages are independently re-verified before comparison or export. Review Delta compares archived evidence only; it does not rerun estimate rules.</p>
+<p>Choose an earlier and later review-package ZIP. Both packages are independently re-verified before comparison or export. Review Delta compares archived evidence only; it does not rerun estimate rules. It does not show changed quantities, prices or totals, or new and deleted estimate lines: a review package holds none. Compare the two estimate files for these.</p>
 <form action='/compare-review-packages' method='post' enctype='multipart/form-data'>
 <p><label>Earlier review-package ZIP <input type='file' name='earlier_package' accept='.zip,application/zip' required></label></p>
 <p><label>Later review-package ZIP <input type='file' name='later_package' accept='.zip,application/zip' required></label></p>

@@ -117,6 +117,7 @@ Session-only Operational Crew/Production evidence remains outside review-package
 
 - no deterministic re-audit;
 - no estimate/source restoration;
+- no list of changed quantities, prices, totals or estimate lines, because a review package holds none; the page says so;
 - no automatic disposition changes;
 - no reference reruns;
 - no HeavyBid writer/import action;

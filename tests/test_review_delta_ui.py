@@ -87,6 +87,7 @@ class ReviewDeltaUiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"Earlier review-package ZIP", page)
         self.assertIn(b"Later review-package ZIP", page)
+        self.assertIn(b"It does not show changed quantities, prices or totals, or new and deleted estimate lines", page)
         self.assertEqual(SESSIONS, {})
 
     def test_identical_packages_compare_without_creating_session(self):
