@@ -27,6 +27,8 @@ Each aligned finding is classified as:
 
 Anchors present only in the later snapshot are `ADDED`; anchors present only in the earlier snapshot are `REMOVED`.
 
+The row number is part of the anchor, because a review package holds no estimate line and most findings do not name theirs. A line inserted or deleted between two versions therefore turns the unchanged findings below it into `REMOVED` plus `ADDED`, separates them from their earlier review state, and can align findings of two different lines. The result page says so and shows the rows reviewed on both sides. Matching by content needs a new package field and comparison version.
+
 ## Reference comparison
 
 Reference checks are aligned by `(reference_type, sheet, source_row, code)`. Duplicate anchors fail closed.

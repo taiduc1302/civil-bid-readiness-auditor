@@ -97,6 +97,7 @@ def delta_page_body(result: dict[str, Any] | None = None, error: str = "") -> st
 {source_notice}
 <p><strong>Earlier:</strong> {html.escape(result['earlier']['package_filename'])} — source {html.escape(result['earlier']['source_filename'])}<br>
 <strong>Later:</strong> {html.escape(result['later']['package_filename'])} — source {html.escape(result['later']['source_filename'])}</p>
+<div class='notice'><strong>Findings are matched by row number.</strong> A line put in or taken out moves every line below it. Its unchanged findings then stand under Removed and again under Added, the earlier review status stands only with the removed one, and a finding may be compared with one of another line. Check the rows before you read these as news. Rows reviewed: {result['earlier']['rows_reviewed']} earlier, {result['later']['rows_reviewed']} later.</div>
 <h3>Finding delta</h3><p>Added {fc['ADDED']} | Removed {fc['REMOVED']} | Evidence changed {fc['EVIDENCE_CHANGED']} | Review changed {fc['REVIEW_CHANGED']} | Both changed {fc['EVIDENCE_AND_REVIEW_CHANGED']} | Unchanged {fc['UNCHANGED']}</p>
 <div style='overflow:auto'><table><thead><tr><th>Change</th><th>Sheet</th><th>Row</th><th>Rule</th><th>Field</th><th>Evidence fields</th><th>Review fields</th><th>Review status</th></tr></thead><tbody>{finding_rows}</tbody></table></div>
 <h3>Reference-check delta</h3><p>Added {rc['ADDED']} | Removed {rc['REMOVED']} | Changed {rc['CHANGED']} | Unchanged {rc['UNCHANGED']}</p>
