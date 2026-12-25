@@ -3,12 +3,15 @@
 - The score is a deterministic **review-status** measure, not a bid-readiness certification or estimate-quality score.
 - Rules cannot establish correct quantities, rates, scope, productivity, contract compliance, profitability, or whether a negative/zero/duplicate value is intended.
 - Rate outliers are only relative to positive rates in the same selected file; no market benchmark is used. Lump sums are left out. `EA` can stand for a bar, a night or a whole structure, so an outlier among `EA` rows is often no error.
+- Every rule reads one row, or rows of one description or unit. The tool does not notice an item total that differs from the sum of its resource lines, a blank Amount, a unit that is wrong but filled in (any text counts, also `$`), or a second quantity column.
+- Every row gets its own findings, so one cause can give many: under an item with quantity zero, each resource line with quantity zero is a finding too. Lines that differ only in quantity are not reported (R009). R013 also reads columns that are not mapped, so a note that starts with `+` is flagged.
 - Amount reconciliation excludes tax, discount, allowance, and rounding-policy interpretation.
 - CSV and XLSX ingestion use controlled early-row header detection, but unusual report layouts can still require manual mapping and unsupported structures may fail closed. The header row cannot be chosen on the page: if the wrong one was taken, delete the rows above the header in a copy of the file.
 - The XLSX reader does not evaluate formulas, read legacy XLS/macro/encrypted workbooks, or support arbitrary advanced Excel features.
 - Browser uploads use deliberately narrow multipart handling for known estimate/reference/review-package/Review-Delta fields; it is not a general upload framework.
 - Live human finding dispositions and governed-reference results remain temporary local session state; review-package ZIPs provide portable snapshots, not a persistent audit-history database.
 - Rule-specific hierarchy context reduces false grouping, but the deterministic rules still cannot infer missing scope relationships that are not present in the supplied export.
+- A reference file lists each code once; a list that repeats an Activity code under several items is refused. `MH` and `HR` are different units, so labour priced in `HR` against a reference in `MH`, or the other way round, is a `UNIT_MISMATCH`.
 - Governed-reference matching is exact-code review evidence only. It does not establish codebook authority, current pricing, Crew/Production correctness, or HeavyBid import validity.
 - Operational Crew Code / Production Rate comparison is temporary-session evidence only and is not part of review-package v1, archived continuation, Review Delta, or Review Timeline; historical cost/rate fields remain ignored by that comparator.
 - Review-package verification/preview checks package integrity and internal semantic consistency only; it cannot prove that archived findings still match current project/source files.
