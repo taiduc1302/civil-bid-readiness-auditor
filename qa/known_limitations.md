@@ -4,7 +4,7 @@
 - Rules cannot establish correct quantities, rates, scope, productivity, contract compliance, profitability, or whether a negative/zero/duplicate value is intended.
 - Rate outliers are only relative to positive rates in the same selected file; no market benchmark is used.
 - Amount reconciliation excludes tax, discount, allowance, and rounding-policy interpretation.
-- CSV and XLSX ingestion use controlled early-row header detection, but unusual report layouts can still require manual mapping and unsupported structures may fail closed.
+- CSV and XLSX ingestion use controlled early-row header detection, but unusual report layouts can still require manual mapping and unsupported structures may fail closed. The header row cannot be chosen on the page: if the wrong one was taken, delete the rows above the header in a copy of the file.
 - The XLSX reader does not evaluate formulas, read legacy XLS/macro/encrypted workbooks, or support arbitrary advanced Excel features.
 - Browser uploads use deliberately narrow multipart handling for known estimate/reference/review-package/Review-Delta fields; it is not a general upload framework.
 - Live human finding dispositions and governed-reference results remain temporary local session state; review-package ZIPs provide portable snapshots, not a persistent audit-history database.

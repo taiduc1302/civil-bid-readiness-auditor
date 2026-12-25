@@ -13,7 +13,7 @@
 | AC-09 | The UI and exports include the human-review and non-certification limitation. |
 | AC-10 | R015 compares rates only inside peer groups sharing normalized unit and resource/category class, requires at least four positive peer rates, and never uses one global median across unlike units. |
 | AC-11 | XLSX ingestion scans the first 20 worksheet rows for a likely estimate header and can skip report titles, project metadata, and blank rows while preserving original source row numbers. |
-| AC-12 | If no sufficiently confident XLSX header is found, ingestion retains first-readable-row behavior so manual mapping remains possible. |
+| AC-12 | If no row of an XLSX or CSV names three of the four required columns, the header is the early row with the most known names among those that fill at least four cells and hold no number, so that titles above the table do not prevent manual mapping; without such a row it is the first readable row. The mapping page then names the columns it took and says what to do if the row is wrong. |
 | AC-13 | GitHub Actions runs the unit test suite on pull requests and pushes to `main` using supported Python versions. |
 | AC-14 | Safe UOM spelling variants normalize for deterministic comparisons without changing source values or performing quantity conversions. |
 | AC-15 | Distinct earthwork volume bases (`BCY`, `LCY`, `CCY`) and US ton versus metric tonne remain distinct unless a future explicit conversion policy is supplied. |

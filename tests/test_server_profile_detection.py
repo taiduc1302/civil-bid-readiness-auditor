@@ -121,6 +121,14 @@ class ServerProfileDetectionTests(unittest.TestCase):
             with self.subTest(header=header):
                 self.assertNotIn(remark, self.generic_sheet(header)[1])
 
+    def test_an_uncertain_header_is_pointed_out_with_a_way_out(self):
+        data = b"Example Road Upgrade\nDirect cost\n\nDescription,Qty,UOM code,Unit Cost\nCurb,10,M,20\n"
+        body = mapping_page("t", {"sheets": parse_upload("e.csv", data)}).decode()
+        self.assertIn("name that this tool knows, so the row that looks most like a header was taken: Description, Qty, UOM code, Unit Cost.", body)
+        self.assertIn("delete the rows above the header", body)
+        self.assertIn("<option value='UOM code'>", body)
+        self.assertNotIn("Check the column names", mapping_page("t", {"sheets": parse_upload("e.csv", b"Work,Qty,Unit,Rate\nCurb,10,M,20\n")}).decode())
+
     def test_repeated_columns_are_named_on_a_generic_sheet(self):
         sheets = parse_upload("e.csv", b"Description,Quantity,Unit,Rate,Amount,Amount\nDig,1,HR,10,10,12\n")
         body = mapping_page("t", {"sheets": sheets}).decode()

@@ -216,9 +216,20 @@ def distinct_headers(values: list[str]) -> list[str]:
     ]
 
 
+def header_is_recognized(headers: list[str]) -> bool:
+    """Enough of the required columns have a known name to take the row for the header."""
+    mapped = _fitting_columns(headers)
+    return sum(field in mapped for field in REQUIRED_FIELDS) >= MIN_AUTO_HEADER_REQUIRED_MATCHES
+
+
 def _detect_header_index(sparse_rows: list[tuple[int, list[str]]]) -> int:
-    """Choose a likely table header while retaining first-row fallback for manual mapping."""
+    """Choose a likely table header; without known names, one that can be mapped by hand.
+
+    A mapping needs a column for every required field, and titles above a table seldom
+    fill that many cells. Rows with a number are estimate rows, not column names.
+    """
     scored: list[tuple[int, int, int, int]] = []
+    mappable: list[tuple[int, int, int]] = []
     for index, (row_number, values) in enumerate(sparse_rows):
         # XLSX omits blank rows, so limit by worksheet row number, not by list position.
         if row_number > HEADER_SCAN_ROWS:
@@ -230,11 +241,16 @@ def _detect_header_index(sparse_rows: list[tuple[int, list[str]]]) -> int:
         required_matches = sum(field in mapped for field in REQUIRED_FIELDS)
         optional_matches = sum(field in mapped for field in OPTIONAL_FIELDS)
         scored.append((required_matches, optional_matches, -index, index))
+        filled = [header for header in headers if header]
+        if len(filled) >= len(REQUIRED_FIELDS) and all(number(header) is None for header in filled):
+            mappable.append((len(mapped), -index, index))
     if not scored:
         return 0
     best_required, _, _, best_index = max(scored)
     if best_required >= MIN_AUTO_HEADER_REQUIRED_MATCHES:
         return best_index
+    if mappable:
+        return max(mappable)[-1]
     return next((index for index, (_, values) in enumerate(sparse_rows) if any(item.strip() for item in values)), 0)
 
 
