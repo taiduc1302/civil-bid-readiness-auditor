@@ -133,6 +133,13 @@ class AuditEngineTests(unittest.TestCase):
         self.assertIn("unit hr", outliers[0]["evidence"])
         self.assertIn("class equipment", outliers[0]["evidence"])
 
+    def test_lump_sums_are_not_peers_of_each_other(self):
+        prices = ("1000", "4000", "6000", "8000", "120000")
+        for unit, found in (("LS", []), ("Lump Sum", []), ("M", [6])):
+            rows = [{"Description": f"Work {price}", "Quantity": "1", "Unit": unit, "Rate": price} for price in prices]
+            with self.subTest(unit=unit):
+                self.assertEqual([item["row"] for item in audit({"Rows": rows})["findings"]], found)
+
     def test_different_units_do_not_create_global_rate_outlier(self):
         rows = [
             {"Description": "Mobilization", "Quantity": "1", "Unit": "LS", "Rate": "50000"},

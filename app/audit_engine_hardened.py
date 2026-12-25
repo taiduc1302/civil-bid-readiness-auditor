@@ -196,7 +196,8 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
     for sheet, row, _, values in all_rows:
         rate = _legacy.number(values.get("rate"))
         peer = _legacy._peer_key(values)
-        if rate is not None and rate > 0 and peer[0]:
+        # A lump sum prices one whole scope, so two of them say nothing about each other.
+        if rate is not None and rate > 0 and peer[0] not in ("", "ls"):
             rate_peers[peer].append((sheet, row, rate))
     for (unit, resource_class), peers in rate_peers.items():
         if len(peers) < 4:
