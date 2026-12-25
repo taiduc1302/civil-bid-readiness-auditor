@@ -157,7 +157,7 @@ def _header_note(headers: list[str]) -> str:
     """Say that the column names may come from a wrong row, and what helps then."""
     if header_is_recognized(headers):
         return ""
-    return f"<div class='notice'><strong>Check the column names.</strong> Fewer than three of the required columns have a name that this tool knows, so the row that looks most like a header was taken: {html.escape(', '.join(header for header in headers if header))}. If these are not the column names, delete the rows above the header in a copy of the file and upload the copy.</div>"
+    return f"<div class='notice'><strong>Check the column names.</strong> Fewer than three of the required columns have a name that this tool knows, so the row that looks most like a header was taken: {html.escape(', '.join(header for header in headers if header))}. If these are not the column names, delete the rows above the header in a copy of the file and upload the copy. A sheet without an estimate, such as a cover page, can stay out.</div>"
 
 
 def _sheet_without_a_tick(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str, str]]) -> dict[str, list[dict[str, str]]]:
