@@ -104,7 +104,7 @@ def build_reference_index(rows: Iterable[dict[str, Any]], code_field: str, unit_
             continue
         key = normalize_name(raw_code)
         if key in index:
-            raise ValueError(f"Duplicate reference code: {raw_code}")
+            raise ValueError(f"Duplicate reference code: {raw_code}. Keep one row for each code.")
         index[key] = {
             "code": raw_code,
             "description": str(row.get("description", "") or "").strip(),

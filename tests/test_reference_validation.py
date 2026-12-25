@@ -53,7 +53,7 @@ class GovernedReferenceValidationTests(unittest.TestCase):
             {"resource_code": "EQ-1", "description": "One", "unit": "HR"},
             {"resource_code": "eq-1", "description": "Duplicate", "unit": "HR"},
         ]
-        with self.assertRaisesRegex(ValueError, "Duplicate reference code"):
+        with self.assertRaisesRegex(ValueError, "Duplicate reference code: eq-1. Keep one row for each code"):
             build_reference_index(rows, "resource_code")
 
     def test_empty_reference_index_is_rejected(self):
