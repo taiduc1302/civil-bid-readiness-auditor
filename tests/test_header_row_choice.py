@@ -154,14 +154,16 @@ class HeaderRowChoiceTests(ServerTestCase):
         self.assertEqual(self.session(fields)["result"]["rows_reviewed"], 1)
 
     def test_a_sheet_that_was_left_out_is_listed_with_a_choice(self):
-        rows = [["Work", "How many", "Measure", "Each"], ["Curb", "10", "M", "20"], ["Description", "Quantity", "Unit", "Rate"]]
+        template = [["Example"], ["Work", "How many", "Measure", "Each"]]
         known = [["Description", "Quantity", "Unit", "Rate"], ["Pipe", "1", "M", "5"]]
-        page, fields, options = self.prepare(workbook({"Estimate": rows, "Known": known, "Cover": [["Example"]]}))
-        self.assertIn("Row 3 was taken for the column names, and no filled row stands below it in these columns.", page)
-        self.assertEqual(list(options["header_row__Estimate"]), ["", "1", "2"])
+        page, fields, options = self.prepare(workbook({"Estimate": template, "Known": known, "Cover": [["Example"]], "Empty": []}))
+        self.assertIn("Row 2 was taken for the column names, and no filled row stands below it in these columns: Work, How many, Measure, Each. If another row holds the column names, choose it here.", page)
+        self.assertEqual(list(options["header_row__Estimate"]), ["", "1"])
         self.assertNotIn("header_row__Cover", options)  # one single row: nothing to choose
+        self.assertIn("in these columns: Example.</div>", page)
+        self.assertIn("so they are left out: Empty.", page)
         _, page = self.submit("/header-row", {**fields, "header_row__Estimate": "1"})
-        self.assertIn("How many", form_fields(page)[1]["map__Estimate__quantity"])
+        self.assertIn("Example", form_fields(page)[1]["map__Estimate__quantity"])
 
     def test_a_csv_file_has_the_same_choice(self):
         data = "\n".join(",".join(row) for row in MISLEADING).encode()

@@ -58,6 +58,12 @@ UOM_ALIASES = {
     "ls": "ls",
     "lump sum": "ls",
     "lump-sum": "ls",
+    "lumpsum": "ls",
+    "lump": "ls",
+    "lsum": "ls",
+    "l.s.": "ls",
+    "ls.": "ls",
+    "l/s": "ls",
     "ton": "ton",
     "tons": "ton",
     "tonne": "tonne",
@@ -121,7 +127,7 @@ MAX_XLSX_ENTRIES = 200
 HEADER_SCAN_ROWS = 20
 HEADER_CHOICE_ROWS = 50
 MIN_AUTO_HEADER_REQUIRED_MATCHES = 3
-# The filled rows of one sheet: worksheet row number and cell texts.
+# The rows of one sheet: worksheet row number and cell texts.
 SheetRows = list[tuple[int, list[str]]]
 
 
@@ -225,35 +231,43 @@ def header_is_recognized(headers: list[str]) -> bool:
     return sum(field in mapped for field in REQUIRED_FIELDS) >= MIN_AUTO_HEADER_REQUIRED_MATCHES
 
 
-def _detect_header_index(sparse_rows: list[tuple[int, list[str]]]) -> int:
+def _holds_number(values: list[str]) -> bool:
+    return any(number(value) is not None for value in values)
+
+
+def _detect_header_index(sparse_rows: SheetRows) -> int:
     """Choose a likely table header; without known names, one that can be mapped by hand.
 
     A mapping needs a column for every required field, and titles above a table seldom
-    fill that many cells. Rows with a number are estimate rows, not column names. A
-    guess also needs a filled row below it, or the sheet would have no estimate rows.
+    fill that many cells. Rows with a number are estimate rows, not column names, so the
+    search ends at the first one below a possible header; a full row with a number ends
+    it even without one. Only a row that names three required columns is still taken
+    below such a row, because project data above a table can hold numbers too. A header
+    needs a filled row below it, or the sheet would have no estimate rows.
     """
     last_filled = max((index for index, (_, values) in enumerate(sparse_rows) if any(item.strip() for item in values)), default=0)
-    scored: list[tuple[int, int, int, int]] = []
+    recognized: list[tuple[int, int, int, int]] = []
     mappable: list[tuple[bool, int, int, int]] = []
+    below_data = False
     for index, (row_number, values) in enumerate(sparse_rows):
         # XLSX omits blank rows, so limit by worksheet row number, not by list position.
         if row_number > HEADER_SCAN_ROWS:
             break
         headers = [item.strip() for item in values]
-        if not any(headers):
-            continue
+        filled = sum(1 for header in headers if header)
         mapped = _fitting_columns(headers)
         required_matches = sum(field in mapped for field in REQUIRED_FIELDS)
-        optional_matches = sum(field in mapped for field in OPTIONAL_FIELDS)
-        scored.append((required_matches, optional_matches, -index, index))
-        filled = [header for header in headers if header]
-        if len(filled) >= len(REQUIRED_FIELDS) and all(number(header) is None for header in filled):
+        if required_matches >= MIN_AUTO_HEADER_REQUIRED_MATCHES and index < last_filled:
+            optional_matches = sum(field in mapped for field in OPTIONAL_FIELDS)
+            recognized.append((required_matches, optional_matches, -index, index))
+        elif _holds_number(headers):
+            if recognized:
+                break
+            below_data = below_data or bool(mappable) or filled >= len(REQUIRED_FIELDS)
+        elif filled >= len(REQUIRED_FIELDS) and not below_data:
             mappable.append((index < last_filled, len(mapped), -index, index))
-    if not scored:
-        return 0
-    best_required, _, _, best_index = max(scored)
-    if best_required >= MIN_AUTO_HEADER_REQUIRED_MATCHES:
-        return best_index
+    if recognized:
+        return max(recognized)[-1]
     if mappable:
         return max(mappable)[-1]
     return next((index for index, (_, values) in enumerate(sparse_rows) if any(item.strip() for item in values)), 0)
@@ -273,14 +287,15 @@ def _records_below(sparse_rows: SheetRows, header_index: int) -> list[dict[str, 
 
 def detect_header_rows(source_rows: dict[str, SheetRows]) -> dict[str, int]:
     """The worksheet row that is taken for the column names of each sheet."""
-    return {sheet: rows[_detect_header_index(rows)][0] for sheet, rows in source_rows.items()}
+    return {sheet: rows[_detect_header_index(rows)][0] for sheet, rows in source_rows.items() if rows}
 
 
 def rows_by_column(source_rows: dict[str, SheetRows], header_rows: dict[str, int]) -> dict[str, list[dict[str, str]]]:
     """Read every sheet with the given header row; a sheet without a row below it is left out."""
     sheets: dict[str, list[dict[str, str]]] = {}
-    for sheet, rows in source_rows.items():
-        index = next(index for index, (row_number, _) in enumerate(rows) if row_number == header_rows[sheet])
+    for sheet, header_row in header_rows.items():
+        rows = source_rows[sheet]
+        index = next(index for index, (row_number, _) in enumerate(rows) if row_number == header_row)
         if records := _records_below(rows, index):
             sheets[sheet] = records
     return sheets
@@ -296,6 +311,24 @@ def header_row_choices(rows: SheetRows) -> list[tuple[int, list[str]]]:
         if cells:
             choices.append((row_number, cells))
     return choices[:-1]
+
+
+def rows_not_audited(rows: SheetRows, header_row: int) -> list[tuple[int, list[str]]]:
+    """Rows above the header that may be estimate rows: worksheet row number and filled cells.
+
+    These are the rows with a number. If the header is only a guess, a row of text that
+    fills as many cells as an estimate needs can be one as well.
+    """
+    headers = next((values for row_number, values in rows if row_number == header_row), [])
+    guess = not header_is_recognized([header.strip() for header in headers])
+    found: list[tuple[int, list[str]]] = []
+    for row_number, values in rows:
+        if row_number >= header_row:
+            break
+        cells = [cell for value in values if (cell := " ".join(value.split()))]
+        if _holds_number(cells) or (guess and len(cells) >= len(REQUIRED_FIELDS)):
+            found.append((row_number, cells))
+    return found
 
 
 def parse_csv_bytes(data: bytes, name: str = "upload.csv") -> dict[str, list[dict[str, str]]]:
@@ -348,7 +381,7 @@ def _cell_text(cell: ET.Element, shared: list[str]) -> str:
 
 
 def read_xlsx_rows(data: bytes) -> dict[str, SheetRows]:
-    """Read the cell texts of every sheet that has rows."""
+    """Read the cell texts of every sheet; one without cells has an empty list."""
     if not data.strip():
         raise InputError("The XLSX file is blank.")
     if len(data) > MAX_UPLOAD_BYTES:
@@ -379,6 +412,7 @@ def read_xlsx_rows(data: bytes) -> dict[str, SheetRows]:
             target = target.lstrip("/")
             if not target.startswith("xl/"):
                 target = "xl/" + target
+            source_rows[sheet_name] = []
             if target not in names:
                 continue
             root = ET.fromstring(book.read(target))
@@ -391,8 +425,7 @@ def read_xlsx_rows(data: bytes) -> dict[str, SheetRows]:
                         values.append("")
                     values[index] = _cell_text(cell, shared)
                 sparse_rows.append((int(row.attrib.get("r", "0")) or len(sparse_rows) + 1, values))
-            if sparse_rows:
-                source_rows[sheet_name] = sparse_rows
+            source_rows[sheet_name] = sparse_rows
     except (KeyError, ET.ParseError, zipfile.BadZipFile) as exc:
         raise InputError("XLSX has unsupported or malformed workbook XML.") from exc
     finally:
