@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Iterable
 from urllib.parse import parse_qs, quote, urlparse
 
-from audit_engine import FALLBACK_DESCRIPTION_NAMES, InputError, OPTIONAL_FIELDS, REQUIRED_FIELDS, audit, column_map, findings_csv, header_is_recognized, management_summary_html, normalize_name, parse_upload, unclear_columns
+from audit_engine import FALLBACK_DESCRIPTION_NAMES, InputError, OPTIONAL_FIELDS, REQUIRED_FIELDS, audit, column_map, findings_csv, header_is_recognized, management_summary_html, normalize_name, parse_upload, parse_with_source_rows, rows_not_audited, unclear_columns
 from finding_review import REVIEW_STATUSES, default_dispositions, findings_review_csv, review_metrics, set_disposition
 from heavybid_adapter import PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT, ambiguous_required_fields, detect_heavybid_style_export, map_heavybid_style_headers, signature_columns
 from reference_validation import REFERENCE_STATUSES, build_reference_index, canonicalize_export_rows, parse_reference_csv, reference_results_csv, validate_export_rows
@@ -153,6 +153,44 @@ def _unclear_columns_note(headers: list[str], mapping: dict[str, str]) -> str:
     return note
 
 
+def estimate_session(filename: str, data: bytes) -> dict:
+    """A new session for the mapping page, with the raw rows to name what is not audited."""
+    sheets, source_rows, header_rows = parse_with_source_rows(filename, data)
+    return {"filename": filename, "sheets": sheets, "source_rows": source_rows, "header_rows": header_rows}
+
+
+def _row_text(cells: list[str]) -> str:
+    text = " | ".join(cells)
+    return text if len(text) <= 120 else text[:119] + "…"
+
+
+def _rows_not_audited_note(session: dict, sheet: str) -> str:
+    """Name the rows above the header that may belong to the estimate."""
+    rows = session.get("source_rows", {}).get(sheet)
+    found = rows_not_audited(rows, session["header_rows"][sheet]) if rows else []
+    if not found:
+        return ""
+    shown = "; ".join(f"Row {row}: {_row_text(cells)}" for row, cells in found[:5])
+    more = f"; also row{'s' if len(found) > 6 else ''} {', '.join(str(row) for row, _ in found[5:])}" if len(found) > 5 else ""
+    return f"<div class='notice'><strong>Rows above the column names are not audited.</strong> The column names come from row {session['header_rows'][sheet]}. Check that these rows above it are no estimate rows: {html.escape(shown + more)}.</div>"
+
+
+def _left_out_sheets(session: dict) -> str:
+    """Name every sheet of the file that gives no estimate rows."""
+    left_out = {sheet: rows for sheet, rows in session.get("source_rows", {}).items() if sheet not in session["sheets"]}
+    blocks, empty = [], []
+    for sheet, rows in left_out.items():
+        row = session["header_rows"].get(sheet)
+        names = next(([cell for value in values if (cell := " ".join(value.split()))] for number, values in rows if number == row), [])
+        if not names:
+            empty.append(sheet)
+            continue
+        blocks.append(f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2><div class='notice'><strong>This sheet is left out.</strong> Row {row} was taken for the column names, and no filled row stands below it in these columns: {html.escape(', '.join(names))}.</div>{_rows_not_audited_note(session, sheet)}</section>")
+    if empty:
+        blocks.append(f"<section class='card'><p>No text or number was found in these sheets, so they are left out: {html.escape(', '.join(empty))}.</p></section>")
+    return "".join(blocks)
+
+
 def _header_note(headers: list[str]) -> str:
     """Say that the column names may come from a wrong row, and what helps then."""
     if header_is_recognized(headers):
@@ -200,8 +238,8 @@ def mapping_page(token: str, session: dict, message: str = "", submitted: dict[s
         profile_note = "<div class='notice'><strong>Structured resource-export profile recognized.</strong> HeavyBid-style header mapping was preselected using exact supported aliases only. Review or override every mapping before audit.</div>" if profile else ""
         stand_in = detected.get("description", "")
         description_note = f"<div class='notice'><strong>Check the description.</strong> No column is named Description, so {html.escape(stand_in)} was preselected for it. If it holds item numbers, map the column that describes the work.</div>" if normalize_name(stand_in) in FALLBACK_DESCRIPTION_NAMES and mapping.get("description") == stand_in else ""
-        blocks.append(f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2>{_header_note(headers)}{profile_note}{description_note}{_unclear_columns_note(headers, mapping)}<p><label><input type='checkbox' name='include__{quote(sheet, safe='')}' value='1'{include}> Include this sheet in the audit</label></p><p>Map fields marked * for each included sheet. Sheets such as cover pages can remain excluded. Detected columns are preselected and remain editable.</p><div style='display:flex;gap:1rem;flex-wrap:wrap'>{''.join(selects)}</div><h3>Preview (first {len(sample_rows)} rows)</h3><div style='overflow:auto'><table><thead><tr>{preview_head}</tr></thead><tbody>{preview_rows}</tbody></table></div></section>")
-    return page("Map columns", f"{alert}<form action='/audit' method='post'><input type='hidden' name='token' value='{token}'>{''.join(blocks)}<p><button type='submit'>Run deterministic audit</button> <a href='/'>Cancel</a></p></form>")
+        blocks.append(f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2>{_header_note(headers)}{_rows_not_audited_note(session, sheet)}{profile_note}{description_note}{_unclear_columns_note(headers, mapping)}<p><label><input type='checkbox' name='include__{quote(sheet, safe='')}' value='1'{include}> Include this sheet in the audit</label></p><p>Map fields marked * for each included sheet. Sheets such as cover pages can remain excluded. Detected columns are preselected and remain editable.</p><div style='display:flex;gap:1rem;flex-wrap:wrap'>{''.join(selects)}</div><h3>Preview (first {len(sample_rows)} rows)</h3><div style='overflow:auto'><table><thead><tr>{preview_head}</tr></thead><tbody>{preview_rows}</tbody></table></div></section>")
+    return page("Map columns", f"{alert}<form action='/audit' method='post'><input type='hidden' name='token' value='{token}'>{''.join(blocks)}{_left_out_sheets(session)}<p><button type='submit'>Run deterministic audit</button> <a href='/'>Cancel</a></p></form>")
 
 
 def _review_row(finding: dict, state: dict[str, str]) -> str:
@@ -314,13 +352,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parsed.path == "/prepare":
                 name, data = read_uploaded_file(self)
-                session = {"filename": Path(name).name, "sheets": parse_upload(name, data)}
+                session = estimate_session(Path(name).name, data)
                 token = secrets.token_urlsafe(18)
                 store_session(token, session)
                 self.send_html(mapping_page(token, session))
                 return
             if parsed.path == "/sample":
-                session = {"filename": SAMPLE.name, "sheets": parse_upload(SAMPLE.name, SAMPLE.read_bytes())}
+                session = estimate_session(SAMPLE.name, SAMPLE.read_bytes())
                 token = secrets.token_urlsafe(18)
                 store_session(token, session)
                 self.send_html(mapping_page(token, session))

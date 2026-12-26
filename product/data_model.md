@@ -30,7 +30,7 @@ The hierarchy is not required and is not treated as a vendor-specific HeavyBid s
 
 ## Conservative UOM normalization
 
-The auditor normalizes only spelling or notation variants that do not require a quantity conversion. Examples include `HR / HRS / HOUR -> hr`, `EA / EACH -> ea`, `LS / LUMP SUM -> ls`, and common metre/square-metre/cubic-metre notation variants.
+The auditor normalizes only spelling or notation variants that do not require a quantity conversion. Examples include `HR / HRS / HOUR -> hr`, `EA / EACH -> ea`, `LS / L.S. / L/S / LSUM / LUMP SUM -> ls`, and common metre/square-metre/cubic-metre notation variants.
 
 Measurement bases that can carry different physical or commercial meaning remain distinct. In particular:
 

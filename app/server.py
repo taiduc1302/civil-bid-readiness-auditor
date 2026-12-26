@@ -440,10 +440,7 @@ class Handler(_server.Handler):
         parsed = urlparse(self.path)
         if parsed.path == "/sample-structured":
             filename, data = structured_estimate()
-            session = {
-                "filename": filename,
-                "sheets": _server.parse_upload(filename, data),
-            }
+            session = _server.estimate_session(filename, data)
             token = _server.secrets.token_urlsafe(18)
             _server.store_session(token, session)
             self.send_html(_server.mapping_page(token, session))
