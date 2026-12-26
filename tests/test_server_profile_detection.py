@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / "app"))
 
 from audit_engine import parse_upload
 from heavybid_adapter import PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT
-from server import detected_mapping, mapping_page
+from server import detected_mapping, estimate_session, mapping_page
 
 
 class ServerProfileDetectionTests(unittest.TestCase):
@@ -123,9 +123,9 @@ class ServerProfileDetectionTests(unittest.TestCase):
 
     def test_an_uncertain_header_is_pointed_out_with_a_way_out(self):
         data = b"Example Road Upgrade\nDirect cost\n\nDescription,Qty,UOM code,Unit Cost\nCurb,10,M,20\n"
-        body = mapping_page("t", {"sheets": parse_upload("e.csv", data)}).decode()
-        self.assertIn("name that this tool knows, so the row that looks most like a header was taken: Description, Qty, UOM code, Unit Cost.", body)
-        self.assertIn("delete the rows above the header", body)
+        body = mapping_page("t", estimate_session("e.csv", data)).decode()
+        self.assertIn("name that this tool knows, so row 4, which looks most like a header, was taken: Description, Qty, UOM code, Unit Cost.", body)
+        self.assertIn("choose the right one under", body)
         self.assertIn("A sheet without an estimate, such as a cover page, can stay out.", body)
         self.assertIn("<option value='UOM code'>", body)
         self.assertNotIn("Check the column names", mapping_page("t", {"sheets": parse_upload("e.csv", b"Work,Qty,Unit,Rate\nCurb,10,M,20\n")}).decode())

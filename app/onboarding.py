@@ -16,7 +16,7 @@ def guide_body() -> str:
 </section>
 <section class='card'>
 <h2>2. Confirm mapping, then audit</h2>
-<p>Review Description, Quantity, Unit, and Rate before running the audit. Optional hierarchy/resource mappings stay editable even when preselected. If the page offers wrong column names, delete the rows above the header in a copy of the file and upload the copy.</p>
+<p>Review Description, Quantity, Unit, and Rate before running the audit. Optional hierarchy/resource mappings stay editable even when preselected. If the page offers wrong column names, choose the right row under &#x27;Row with the column names&#x27;.</p>
 <p>After audit, focus on affected rows, priority rows, rule evidence, and source row linkage. The legacy score is secondary and is not a certification.</p>
 </section>
 <section class='card'>

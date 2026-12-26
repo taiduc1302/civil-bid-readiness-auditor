@@ -119,7 +119,10 @@ MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_XLSX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 MAX_XLSX_ENTRIES = 200
 HEADER_SCAN_ROWS = 20
+HEADER_CHOICE_ROWS = 50
 MIN_AUTO_HEADER_REQUIRED_MATCHES = 3
+# The filled rows of one sheet: worksheet row number and cell texts.
+SheetRows = list[tuple[int, list[str]]]
 
 
 class InputError(ValueError):
@@ -226,10 +229,12 @@ def _detect_header_index(sparse_rows: list[tuple[int, list[str]]]) -> int:
     """Choose a likely table header; without known names, one that can be mapped by hand.
 
     A mapping needs a column for every required field, and titles above a table seldom
-    fill that many cells. Rows with a number are estimate rows, not column names.
+    fill that many cells. Rows with a number are estimate rows, not column names. A
+    guess also needs a filled row below it, or the sheet would have no estimate rows.
     """
+    last_filled = max((index for index, (_, values) in enumerate(sparse_rows) if any(item.strip() for item in values)), default=0)
     scored: list[tuple[int, int, int, int]] = []
-    mappable: list[tuple[int, int, int]] = []
+    mappable: list[tuple[bool, int, int, int]] = []
     for index, (row_number, values) in enumerate(sparse_rows):
         # XLSX omits blank rows, so limit by worksheet row number, not by list position.
         if row_number > HEADER_SCAN_ROWS:
@@ -243,7 +248,7 @@ def _detect_header_index(sparse_rows: list[tuple[int, list[str]]]) -> int:
         scored.append((required_matches, optional_matches, -index, index))
         filled = [header for header in headers if header]
         if len(filled) >= len(REQUIRED_FIELDS) and all(number(header) is None for header in filled):
-            mappable.append((len(mapped), -index, index))
+            mappable.append((index < last_filled, len(mapped), -index, index))
     if not scored:
         return 0
     best_required, _, _, best_index = max(scored)
@@ -252,6 +257,40 @@ def _detect_header_index(sparse_rows: list[tuple[int, list[str]]]) -> int:
     if mappable:
         return max(mappable)[-1]
     return next((index for index, (_, values) in enumerate(sparse_rows) if any(item.strip() for item in values)), 0)
+
+
+def _records_below(sparse_rows: SheetRows, header_index: int) -> list[dict[str, str]]:
+    """The filled rows below the header, by column name; columns without a name are left out."""
+    headers = distinct_headers(sparse_rows[header_index][1])
+    rows: list[dict[str, str]] = []
+    for source_row, source in sparse_rows[header_index + 1:]:
+        record = {headers[i]: source[i].strip() if i < len(source) else "" for i in range(len(headers)) if headers[i]}
+        if any(record.values()):
+            record["__source_row"] = str(source_row)
+            rows.append(record)
+    return rows
+
+
+def detect_header_rows(source_rows: dict[str, SheetRows]) -> dict[str, int]:
+    """The worksheet row that is taken for the column names of each sheet."""
+    return {sheet: rows[_detect_header_index(rows)][0] for sheet, rows in source_rows.items()}
+
+
+def rows_by_column(source_rows: dict[str, SheetRows], header_rows: dict[str, int]) -> dict[str, list[dict[str, str]]]:
+    """Read every sheet with the given header row; a sheet without a row below it is left out."""
+    sheets: dict[str, list[dict[str, str]]] = {}
+    for sheet, rows in source_rows.items():
+        index = next(index for index, (row_number, _) in enumerate(rows) if row_number == header_rows[sheet])
+        if records := _records_below(rows, index):
+            sheets[sheet] = records
+    return sheets
+
+
+def header_row_choices(rows: SheetRows) -> list[tuple[int, list[str]]]:
+    """Early filled rows with a filled row below them: those that a person can choose as header."""
+    filled = [(row_number, [cell for value in values if (cell := " ".join(value.split()))]) for row_number, values in rows]
+    filled = [(row_number, cells) for row_number, cells in filled if cells]
+    return [(row_number, cells) for row_number, cells in filled[:-1] if row_number <= HEADER_CHOICE_ROWS]
 
 
 def parse_csv_bytes(data: bytes, name: str = "upload.csv") -> dict[str, list[dict[str, str]]]:
@@ -303,7 +342,8 @@ def _cell_text(cell: ET.Element, shared: list[str]) -> str:
     return text
 
 
-def parse_xlsx_bytes(data: bytes) -> dict[str, list[dict[str, str]]]:
+def read_xlsx_rows(data: bytes) -> dict[str, SheetRows]:
+    """Read the cell texts of every sheet that has rows."""
     if not data.strip():
         raise InputError("The XLSX file is blank.")
     if len(data) > MAX_UPLOAD_BYTES:
@@ -326,7 +366,7 @@ def parse_xlsx_bytes(data: bytes) -> dict[str, list[dict[str, str]]]:
         rel_root = ET.fromstring(book.read("xl/_rels/workbook.xml.rels"))
         rels = {r.attrib.get("Id"): r.attrib.get("Target", "") for r in rel_root.findall(f"{NS_PKG}Relationship")}
         wb_root = ET.fromstring(book.read("xl/workbook.xml"))
-        sheets: dict[str, list[dict[str, str]]] = {}
+        source_rows: dict[str, SheetRows] = {}
         for sheet in wb_root.findall(f".//{NS_MAIN}sheet"):
             sheet_name = sheet.attrib.get("name", "Sheet")
             rid = sheet.attrib.get(f"{NS_REL}id")
@@ -337,7 +377,7 @@ def parse_xlsx_bytes(data: bytes) -> dict[str, list[dict[str, str]]]:
             if target not in names:
                 continue
             root = ET.fromstring(book.read(target))
-            sparse_rows: list[tuple[int, list[str]]] = []
+            sparse_rows: SheetRows = []
             for row in root.findall(f".//{NS_MAIN}sheetData/{NS_MAIN}row"):
                 values: list[str] = []
                 for cell in row.findall(f"{NS_MAIN}c"):
@@ -346,24 +386,18 @@ def parse_xlsx_bytes(data: bytes) -> dict[str, list[dict[str, str]]]:
                         values.append("")
                     values[index] = _cell_text(cell, shared)
                 sparse_rows.append((int(row.attrib.get("r", "0")) or len(sparse_rows) + 1, values))
-            if not sparse_rows:
-                continue
-            header_index = _detect_header_index(sparse_rows)
-            headers = distinct_headers(sparse_rows[header_index][1])
-            if not any(headers):
-                continue
-            rows: list[dict[str, str]] = []
-            for source_row, source in sparse_rows[header_index + 1:]:
-                record = {headers[i]: source[i].strip() if i < len(source) else "" for i in range(len(headers)) if headers[i]}
-                if any(record.values()):
-                    record["__source_row"] = str(source_row)
-                    rows.append(record)
-            if rows:
-                sheets[sheet_name] = rows
+            if sparse_rows:
+                source_rows[sheet_name] = sparse_rows
     except (KeyError, ET.ParseError, zipfile.BadZipFile) as exc:
         raise InputError("XLSX has unsupported or malformed workbook XML.") from exc
     finally:
         book.close()
+    return source_rows
+
+
+def parse_xlsx_bytes(data: bytes) -> dict[str, list[dict[str, str]]]:
+    source_rows = read_xlsx_rows(data)
+    sheets = rows_by_column(source_rows, detect_header_rows(source_rows))
     if not sheets:
         raise InputError("XLSX has no readable sheet with a header and estimate rows.")
     return sheets
