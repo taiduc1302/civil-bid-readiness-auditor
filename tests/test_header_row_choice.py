@@ -115,6 +115,16 @@ class HeaderRowChoiceTests(ServerTestCase):
                 self.assertIn("Choose a row from the list for sheet Estimate", page)
                 self.assertEqual(self.session(fields)["header_rows"], {"Estimate": 1, "Other": 1})
 
+    def test_a_row_whose_columns_are_empty_below_is_refused(self):
+        rows = [["", "", "", "", "Printed"], *MISLEADING]
+        _, fields, _ = self.prepare(workbook({"Estimate": rows}))
+        self.assertEqual(fields["header_row__Estimate"], "2")
+        status, page = self.submit("/header-row", {**fields, "header_row__Estimate": "1"})
+        self.assertEqual(status, 400)
+        self.assertIn("Row 1 of sheet Estimate names no column with a value below it. Choose another row.", page)
+        self.assertEqual(self.session(fields)["header_rows"], {"Estimate": 2})
+        self.assertIn("Estimate", self.session(fields)["sheets"])
+
     def test_the_page_says_so_when_no_row_fits(self):
         page, fields, _ = self.prepare(workbook({"Estimate": [["Example Road Upgrade"], ["Curb", "10", "M", "20"], ["Sign", "2", "EA", "50"]]}))
         self.assertEqual(fields["header_row__Estimate"], "1")
@@ -147,7 +157,7 @@ class HeaderRowChoiceTests(ServerTestCase):
         rows = [["Work", "How many", "Measure", "Each"], ["Curb", "10", "M", "20"], ["Description", "Quantity", "Unit", "Rate"]]
         known = [["Description", "Quantity", "Unit", "Rate"], ["Pipe", "1", "M", "5"]]
         page, fields, options = self.prepare(workbook({"Estimate": rows, "Known": known, "Cover": [["Example"]]}))
-        self.assertIn("Row 3 was taken for the column names, and no filled row stands below it.", page)
+        self.assertIn("Row 3 was taken for the column names, and no filled row stands below it in these columns.", page)
         self.assertEqual(list(options["header_row__Estimate"]), ["", "1", "2"])
         self.assertNotIn("header_row__Cover", options)  # one single row: nothing to choose
         _, page = self.submit("/header-row", {**fields, "header_row__Estimate": "1"})

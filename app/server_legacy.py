@@ -206,7 +206,10 @@ def _take_header_rows(session: dict, form: dict[str, list[str]]) -> list[str]:
         header_rows[sheet] = int(value)
         changed.append(sheet)
     if changed:
-        session["sheets"] = rows_by_column(session["source_rows"], header_rows)
+        sheets = rows_by_column(session["source_rows"], header_rows)
+        if empty := next((sheet for sheet in changed if sheet not in sheets), None):
+            raise InputError(f"Row {header_rows[empty]} of sheet {empty} names no column with a value below it. Choose another row.")
+        session["sheets"] = sheets
         session["header_rows"] = header_rows
         session["chosen_header_rows"] = session["chosen_header_rows"] | set(changed)
     return changed
@@ -245,7 +248,7 @@ def _left_out_sheet(session: dict, sheet: str) -> str:
     choice = _header_row_choice(session, sheet)
     if not choice:
         return ""
-    return f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2><div class='notice'><strong>This sheet is left out.</strong> Row {session['header_rows'][sheet]} was taken for the column names, and no filled row stands below it. If another row holds the column names, choose it here.</div>{choice}</section>"
+    return f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2><div class='notice'><strong>This sheet is left out.</strong> Row {session['header_rows'][sheet]} was taken for the column names, and no filled row stands below it in these columns. If another row holds the column names, choose it here.</div>{choice}</section>"
 
 
 def mapping_page(token: str, session: dict, message: str = "", submitted: dict[str, dict[str, str]] | None = None, ticked: Iterable[str] | None = None) -> bytes:

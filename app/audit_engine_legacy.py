@@ -288,9 +288,14 @@ def rows_by_column(source_rows: dict[str, SheetRows], header_rows: dict[str, int
 
 def header_row_choices(rows: SheetRows) -> list[tuple[int, list[str]]]:
     """Early filled rows with a filled row below them: those that a person can choose as header."""
-    filled = [(row_number, [cell for value in values if (cell := " ".join(value.split()))]) for row_number, values in rows]
-    filled = [(row_number, cells) for row_number, cells in filled if cells]
-    return [(row_number, cells) for row_number, cells in filled[:-1] if row_number <= HEADER_CHOICE_ROWS]
+    choices: list[tuple[int, list[str]]] = []
+    for row_number, values in rows:
+        cells = [cell for value in values if (cell := " ".join(value.split()))]
+        if cells and row_number > HEADER_CHOICE_ROWS:
+            return choices
+        if cells:
+            choices.append((row_number, cells))
+    return choices[:-1]
 
 
 def parse_csv_bytes(data: bytes, name: str = "upload.csv") -> dict[str, list[dict[str, str]]]:
