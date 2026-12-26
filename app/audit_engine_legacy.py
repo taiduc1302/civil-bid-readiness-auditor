@@ -9,6 +9,7 @@ import html
 import io
 import re
 import zipfile
+import zlib
 from collections import Counter, defaultdict
 from dataclasses import dataclass, asdict
 from decimal import Decimal, InvalidOperation
@@ -63,7 +64,6 @@ UOM_ALIASES = {
     "lsum": "ls",
     "l.s.": "ls",
     "ls.": "ls",
-    "l/s": "ls",
     "ton": "ton",
     "tons": "ton",
     "tonne": "tonne",
@@ -126,8 +126,15 @@ MAX_XLSX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 MAX_XLSX_ENTRIES = 200
 HEADER_SCAN_ROWS = 20
 MIN_AUTO_HEADER_REQUIRED_MATCHES = 3
+DATE_LABEL = re.compile(r"\bdate\b", re.IGNORECASE)
+# The number formats of XLSX that show a date or a time without a format text in the file.
+DATE_FORMAT_IDS = {str(number) for number in (*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59))}
 # The rows of one sheet: worksheet row number and cell texts.
 SheetRows = list[tuple[int, list[str]]]
+
+
+class DateText(str):
+    """The number of a cell that Excel shows as a date or a time. Only a notice asks for it."""
 
 
 class InputError(ValueError):
@@ -156,6 +163,8 @@ def normalize_name(value: Any) -> str:
 
 def normalize_unit(value: Any) -> str:
     """Normalize conservative UOM spelling variants without converting measurement bases."""
+    if str(value or "").strip() == "L/S":  # only in capitals: L/s is litres per second
+        return "ls"
     unit = normalize_name(value)
     return UOM_ALIASES.get(unit, unit)
 
@@ -230,45 +239,25 @@ def header_is_recognized(headers: list[str]) -> bool:
     return sum(field in mapped for field in REQUIRED_FIELDS) >= MIN_AUTO_HEADER_REQUIRED_MATCHES
 
 
-def _holds_number(values: list[str]) -> bool:
-    return any(number(value) is not None for value in values)
-
-
-def _detect_header_index(sparse_rows: SheetRows) -> int:
-    """Choose a likely table header; without known names, one that can be mapped by hand.
-
-    A mapping needs a column for every required field, and titles above a table seldom
-    fill that many cells. Rows with a number are estimate rows, not column names, so the
-    search ends at the first one below a possible header; a full row with a number ends
-    it even without one. Only a row that names three required columns is still taken
-    below such a row, because project data above a table can hold numbers too. A header
-    needs a filled row below it, or the sheet would have no estimate rows.
-    """
-    last_filled = max((index for index, (_, values) in enumerate(sparse_rows) if any(item.strip() for item in values)), default=0)
-    recognized: list[tuple[int, int, int, int]] = []
-    mappable: list[tuple[bool, int, int, int]] = []
-    below_data = False
+def _detect_header_index(sparse_rows: list[tuple[int, list[str]]]) -> int:
+    """Choose a likely table header while retaining first-row fallback for manual mapping."""
+    scored: list[tuple[int, int, int, int]] = []
     for index, (row_number, values) in enumerate(sparse_rows):
         # XLSX omits blank rows, so limit by worksheet row number, not by list position.
         if row_number > HEADER_SCAN_ROWS:
             break
         headers = [item.strip() for item in values]
-        filled = sum(1 for header in headers if header)
+        if not any(headers):
+            continue
         mapped = _fitting_columns(headers)
         required_matches = sum(field in mapped for field in REQUIRED_FIELDS)
-        if required_matches >= MIN_AUTO_HEADER_REQUIRED_MATCHES and index < last_filled:
-            optional_matches = sum(field in mapped for field in OPTIONAL_FIELDS)
-            recognized.append((required_matches, optional_matches, -index, index))
-        elif _holds_number(headers):
-            if recognized:
-                break
-            below_data = below_data or bool(mappable) or filled >= len(REQUIRED_FIELDS)
-        elif filled >= len(REQUIRED_FIELDS) and not below_data:
-            mappable.append((index < last_filled, len(mapped), -index, index))
-    if recognized:
-        return max(recognized)[-1]
-    if mappable:
-        return max(mappable)[-1]
+        optional_matches = sum(field in mapped for field in OPTIONAL_FIELDS)
+        scored.append((required_matches, optional_matches, -index, index))
+    if not scored:
+        return 0
+    best_required, _, _, best_index = max(scored)
+    if best_required >= MIN_AUTO_HEADER_REQUIRED_MATCHES:
+        return best_index
     return next((index for index, (_, values) in enumerate(sparse_rows) if any(item.strip() for item in values)), 0)
 
 
@@ -294,28 +283,31 @@ def rows_by_column(source_rows: dict[str, SheetRows], header_rows: dict[str, int
     sheets: dict[str, list[dict[str, str]]] = {}
     for sheet, header_row in header_rows.items():
         rows = source_rows[sheet]
-        index = next(index for index, (row_number, _) in enumerate(rows) if row_number == header_row)
+        index = _detect_header_index(rows)
+        if rows[index][0] != header_row:  # chosen by hand; a malformed file can repeat row numbers
+            index = next(index for index, (row_number, _) in enumerate(rows) if row_number == header_row)
         if records := _records_below(rows, index):
             sheets[sheet] = records
     return sheets
 
 
-def rows_not_audited(rows: SheetRows, header_row: int) -> list[tuple[int, list[str]]]:
-    """Rows above the header that may be estimate rows: worksheet row number and filled cells.
+def _holds_number(values: list[str]) -> bool:
+    """A cell is a plain number, but neither shown as a date nor a day number after the word date."""
+    label = ""
+    for value in values:
+        amount = number(value)
+        if amount is not None and not isinstance(value, DateText) and not (DATE_LABEL.search(label) and 36526 <= amount <= 73050):
+            return True
+        label = value if value.strip() else label
+    return False
 
-    These are the rows with a number. If the header is only a guess, a row of text that
-    fills as many cells as an estimate needs can be one as well.
-    """
-    headers = next((values for row_number, values in rows if row_number == header_row), [])
-    guess = not header_is_recognized([header.strip() for header in headers])
-    found: list[tuple[int, list[str]]] = []
-    for row_number, values in rows:
-        if row_number >= header_row:
-            break
-        cells = [cell for value in values if (cell := " ".join(value.split()))]
-        if _holds_number(cells) or (guess and len(cells) >= len(REQUIRED_FIELDS)):
-            found.append((row_number, cells))
-    return found
+
+def rows_not_audited(rows: SheetRows, header_row: int) -> list[tuple[int, list[str]]]:
+    """Rows with a number above the header, for a notice: worksheet row number and filled cells."""
+    return [
+        (row_number, [cell for value in values if (cell := " ".join(value.split()))])
+        for row_number, values in rows if row_number < header_row and _holds_number(values)
+    ]
 
 
 def parse_csv_bytes(data: bytes, name: str = "upload.csv") -> dict[str, list[dict[str, str]]]:
@@ -367,6 +359,24 @@ def _cell_text(cell: ET.Element, shared: list[str]) -> str:
     return text
 
 
+def _date_styles(book: zipfile.ZipFile) -> set[str]:
+    """The cell styles that show a date or a time; none if the file has no readable styles."""
+    try:
+        root = ET.fromstring(book.read("xl/styles.xml"))
+    except (KeyError, ET.ParseError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError):
+        return set()
+    formats = {item.get("numFmtId"): item.get("formatCode", "") for item in root.findall(f"{NS_MAIN}numFmts/{NS_MAIN}numFmt")}
+
+    def shows_date(format_id: str) -> bool:
+        if format_id not in formats:
+            return format_id in DATE_FORMAT_IDS
+        # Quoted, escaped and bracketed text is no date part, except elapsed time such as [h].
+        code = re.sub(r'"[^"]*"|\\.|[_*].|\[(?!(?:h+|m+|s+)\])[^\]]*\]', "", formats[format_id].casefold())
+        return re.search("[dmyhs]", code) is not None
+
+    return {str(index) for index, style in enumerate(root.findall(f"{NS_MAIN}cellXfs/{NS_MAIN}xf")) if shows_date(style.get("numFmtId", "0"))}
+
+
 def read_xlsx_rows(data: bytes) -> dict[str, SheetRows]:
     """Read the cell texts of every sheet; one without cells has an empty list."""
     if not data.strip():
@@ -391,6 +401,7 @@ def read_xlsx_rows(data: bytes) -> dict[str, SheetRows]:
         rel_root = ET.fromstring(book.read("xl/_rels/workbook.xml.rels"))
         rels = {r.attrib.get("Id"): r.attrib.get("Target", "") for r in rel_root.findall(f"{NS_PKG}Relationship")}
         wb_root = ET.fromstring(book.read("xl/workbook.xml"))
+        dates = _date_styles(book)
         source_rows: dict[str, SheetRows] = {}
         for sheet in wb_root.findall(f".//{NS_MAIN}sheet"):
             sheet_name = sheet.attrib.get("name", "Sheet")
@@ -410,7 +421,8 @@ def read_xlsx_rows(data: bytes) -> dict[str, SheetRows]:
                     index = _column_index(cell.attrib.get("r", "A1"))
                     while len(values) <= index:
                         values.append("")
-                    values[index] = _cell_text(cell, shared)
+                    text = _cell_text(cell, shared)
+                    values[index] = DateText(text) if cell.get("s") in dates and cell.get("t", "n") == "n" else text
                 sparse_rows.append((int(row.attrib.get("r", "0")) or len(sparse_rows) + 1, values))
             source_rows[sheet_name] = sparse_rows
     except (KeyError, ET.ParseError, zipfile.BadZipFile) as exc:

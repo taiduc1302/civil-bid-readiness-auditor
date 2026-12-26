@@ -122,9 +122,9 @@ class ServerProfileDetectionTests(unittest.TestCase):
                 self.assertNotIn(remark, self.generic_sheet(header)[1])
 
     def test_an_uncertain_header_is_pointed_out_with_a_way_out(self):
-        data = b"Example Road Upgrade\nDirect cost\n\nDescription,Qty,UOM code,Unit Cost\nCurb,10,M,20\n"
+        data = b"Description,Qty,UOM code,Unit Cost\nCurb,10,M,20\n"
         body = mapping_page("t", {"sheets": parse_upload("e.csv", data)}).decode()
-        self.assertIn("name that this tool knows, so the row that looks most like a header was taken: Description, Qty, UOM code, Unit Cost.", body)
+        self.assertIn("name that this tool knows, so the first filled row, row 1, was taken for the column names: Description, Qty, UOM code, Unit Cost.", body)
         self.assertIn("delete the rows above the header", body)
         self.assertIn("A sheet without an estimate, such as a cover page, can stay out.", body)
         self.assertIn("<option value='UOM code'>", body)

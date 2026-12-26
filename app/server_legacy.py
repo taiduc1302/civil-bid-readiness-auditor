@@ -191,11 +191,11 @@ def _left_out_sheets(session: dict) -> str:
     return "".join(blocks)
 
 
-def _header_note(headers: list[str]) -> str:
+def _header_note(session: dict, sheet: str, headers: list[str]) -> str:
     """Say that the column names may come from a wrong row, and what helps then."""
     if header_is_recognized(headers):
         return ""
-    return f"<div class='notice'><strong>Check the column names.</strong> Fewer than three of the required columns have a name that this tool knows, so the row that looks most like a header was taken: {html.escape(', '.join(header for header in headers if header))}. If these are not the column names, delete the rows above the header in a copy of the file and upload the copy. A sheet without an estimate, such as a cover page, can stay out.</div>"
+    return f"<div class='notice'><strong>Check the column names.</strong> Fewer than three of the required columns have a name that this tool knows, so the first filled row, row {session.get('header_rows', {}).get(sheet, 1)}, was taken for the column names: {html.escape(', '.join(headers))}. If these are not the column names, delete the rows above the header in a copy of the file and upload the copy. A sheet without an estimate, such as a cover page, can stay out.</div>"
 
 
 def _sheet_without_a_tick(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str, str]]) -> dict[str, list[dict[str, str]]]:
@@ -238,7 +238,7 @@ def mapping_page(token: str, session: dict, message: str = "", submitted: dict[s
         profile_note = "<div class='notice'><strong>Structured resource-export profile recognized.</strong> HeavyBid-style header mapping was preselected using exact supported aliases only. Review or override every mapping before audit.</div>" if profile else ""
         stand_in = detected.get("description", "")
         description_note = f"<div class='notice'><strong>Check the description.</strong> No column is named Description, so {html.escape(stand_in)} was preselected for it. If it holds item numbers, map the column that describes the work.</div>" if normalize_name(stand_in) in FALLBACK_DESCRIPTION_NAMES and mapping.get("description") == stand_in else ""
-        blocks.append(f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2>{_header_note(headers)}{_rows_not_audited_note(session, sheet)}{profile_note}{description_note}{_unclear_columns_note(headers, mapping)}<p><label><input type='checkbox' name='include__{quote(sheet, safe='')}' value='1'{include}> Include this sheet in the audit</label></p><p>Map fields marked * for each included sheet. Sheets such as cover pages can remain excluded. Detected columns are preselected and remain editable.</p><div style='display:flex;gap:1rem;flex-wrap:wrap'>{''.join(selects)}</div><h3>Preview (first {len(sample_rows)} rows)</h3><div style='overflow:auto'><table><thead><tr>{preview_head}</tr></thead><tbody>{preview_rows}</tbody></table></div></section>")
+        blocks.append(f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2>{_header_note(session, sheet, headers)}{_rows_not_audited_note(session, sheet)}{profile_note}{description_note}{_unclear_columns_note(headers, mapping)}<p><label><input type='checkbox' name='include__{quote(sheet, safe='')}' value='1'{include}> Include this sheet in the audit</label></p><p>Map fields marked * for each included sheet. Sheets such as cover pages can remain excluded. Detected columns are preselected and remain editable.</p><div style='display:flex;gap:1rem;flex-wrap:wrap'>{''.join(selects)}</div><h3>Preview (first {len(sample_rows)} rows)</h3><div style='overflow:auto'><table><thead><tr>{preview_head}</tr></thead><tbody>{preview_rows}</tbody></table></div></section>")
     return page("Map columns", f"{alert}<form action='/audit' method='post'><input type='hidden' name='token' value='{token}'>{''.join(blocks)}{_left_out_sheets(session)}<p><button type='submit'>Run deterministic audit</button> <a href='/'>Cancel</a></p></form>")
 
 
