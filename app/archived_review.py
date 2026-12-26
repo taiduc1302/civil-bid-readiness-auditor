@@ -162,7 +162,10 @@ def build_archived_review_session(package_filename: str, data: bytes) -> dict[st
     if not isinstance(mappings, dict):
         raise ValueError("Archived review snapshot contains invalid mapping evidence.")
 
+    # Only for the comparison by content and the next export: nothing is audited from them.
+    lines = {} if full.get("estimate_lines") is None else {"estimate_lines": full["estimate_lines"]}
     return {
+        **lines,
         "session_mode": ARCHIVED_REVIEW_SESSION_MODE,
         "filename": str(full.get("source_filename", "") or "archived-review"),
         # Empty parsed source set makes any accidental legacy /audit POST fail closed

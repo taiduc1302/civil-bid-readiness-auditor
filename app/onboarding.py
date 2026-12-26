@@ -56,7 +56,7 @@ def guide_body() -> str:
 <section class='card'>
 <h2>9. Compare two review cycles with Review Delta</h2>
 <p>Use two exported review-package ZIPs as Earlier and Later snapshots. Review Delta re-verifies both packages, then distinguishes deterministic finding-evidence drift from human review-state changes and separately compares governed reference checks and reference metadata.</p>
-<p>The comparison is descriptive only. Added/removed findings or changed statuses do not mean an estimate improved or worsened, and no audit rules are rerun. Findings are matched by row number, so lines inserted between the versions make unchanged findings appear as removed and added. Changed quantities, prices and totals are not shown.</p>
+<p>The comparison is descriptive only. Added/removed findings or changed statuses do not mean an estimate improved or worsened, and no audit rules are rerun. Ordinary packages are matched by row number, so lines inserted between the versions make unchanged findings appear as removed and added. Two packages saved with <strong>Download package with estimate lines</strong> are matched by content and also show new, deleted and changed lines.</p>
 <p><a class='button' href='/compare-review-packages'>Open Review Delta</a></p>
 </section>
 <section class='card'>

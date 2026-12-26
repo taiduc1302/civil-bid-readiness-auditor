@@ -15,6 +15,7 @@ import server_legacy as _server
 from server_legacy import *  # noqa: F401,F403 - compatibility re-export
 from archived_review import ARCHIVED_REVIEW_SESSION_MODE, archived_session_context
 from demo_kit import reference_fixture, structured_estimate
+from estimate_lines import has_estimate_lines
 from runtime_composition import compose_public_runtime
 from runtime_context import PAGE_KIND_REVIEW_FINDINGS, page_context
 
@@ -205,6 +206,10 @@ def _attention_panel(token: str, summary: dict, filters: dict[str, str]) -> str:
 </section>"""
 
 
+def _lines_package_panel(token: str) -> str:
+    return f"""<section class='card' id='lines-package'><h2>To compare with another version of the estimate</h2><p>This package also holds every audited line with its quantity, rate and amount. Two such packages can be compared line by line on the Review Delta page, also after rows were inserted or moved. Share it only with people who may see the prices; the ordinary review package holds the findings only.</p><p><a class='button' href='/export/package?token={html.escape(quote(token, safe=''), quote=True)}&amp;lines=1'>Download package with estimate lines</a></p></section>"""
+
+
 def _render_review_rows(groups, dispositions: dict[int, dict[str, str]]) -> str:
     parts: list[str] = []
     has_grouping = len(groups) > 1 or (groups and groups[0][0])
@@ -273,6 +278,8 @@ def findings_page(token: str, session: dict, message: str = "", filters: dict[st
     ).replace("<h2>Governed reference validation</h2>", "<h2 id='references-heading'>Governed reference validation</h2>", 1)
     navigation = "<nav class='skip-links' aria-label='Review page navigation'><a href='#attention'>Skip to attention summary</a><a href='#filters'>Skip to filters</a><a href='#findings'>Skip to findings</a><a href='#references'>Skip to references</a></nav>"
     body = f"""{_ACCESSIBILITY_STYLE}{navigation}{alert}{archived_panel}<div class='notice'><strong>{html.escape(metrics['status'])}.</strong> Deterministic review prompts only; this is not a bid certification.</div><section class='card'><div class='metrics'><div class='metric'><strong>{metrics['affected_rows']} / {result['rows_reviewed']}</strong><br>Affected rows ({metrics['affected_row_percent']}%)</div><div class='metric'><strong>{metrics['priority_rows']}</strong><br>Critical/high-priority rows</div><div class='metric'><strong>{metrics['finding_count']}</strong><br>Total findings</div><div class='metric'><strong>{result['score']}/100</strong><br>Legacy score</div></div><p><strong>Rows reviewed:</strong> {result['rows_reviewed']} &nbsp; <strong>Review-status score:</strong> {result['score']}/100 (legacy) &nbsp; <strong>Sheets:</strong> {html.escape(', '.join(result['sheets_reviewed']))}</p><p>Critical: {counts['Critical']} | High: {counts['High']} | Medium: {counts['Medium']} | Low: {counts['Low']}</p><p><strong>Human review:</strong> {review_summary}</p><p>{html.escape(result['score_explanation'])}</p><p><a class='button' href='/export/package?token={token}'>Download review package ZIP</a> <a class='button' href='/export/findings?token={token}'>Download findings CSV</a> <a class='button' href='/export/review?token={token}'>Download review CSV</a> <a class='button' href='/export/summary?token={token}'>Download management summary HTML</a> <a href='/'>{html.escape(start_audit_label)}</a></p></section>{attention_html}{controls}<section class='card' id='findings' tabindex='-1' aria-labelledby='findings-heading'><h2 id='findings-heading'>Findings review</h2><p>Review state is temporary and local to this session. It does not alter the original estimate, deterministic findings, severity, or score. Suppressed findings require a reason.</p><form action='/review' method='post'><input type='hidden' name='token' value='{html.escape(token, quote=True)}'><div style='overflow:auto'><table aria-describedby='findings-caption'><caption id='findings-caption'>Visible deterministic findings and human review controls</caption><thead><tr><th>Severity</th><th>Rule</th><th>Sheet</th><th>Row</th><th>Field</th><th>Finding</th><th>Evidence</th><th>Recommended action</th><th>Review status</th><th>Reason / note</th></tr></thead><tbody>{rows}</tbody></table></div><p><button type='submit'>Save visible review states</button> <a href='#filters'>Back to filters</a></p></form></section>{reference_html}"""
+    if has_estimate_lines(session):
+        body = body.replace("<section class='card' id='attention'", _lines_package_panel(token) + "<section class='card' id='attention'", 1)
     view_query = urlencode({key: value for key, value in filters.items() if value})
     return _render_review_page(page_title, body, view_query)
 
@@ -389,7 +396,7 @@ class Handler(_server.Handler):
                     self.send_html(home("This temporary audit session is no longer available. Upload the file again."), HTTPStatus.NOT_FOUND)
                     return
                 try:
-                    content, filename = build_review_package(session)
+                    content, filename = build_review_package(session, with_lines=parse_qs(parsed.query).get("lines", [""])[0] == "1")
                 except ValueError as exc:
                     back = html.escape(f"/results?token={quote(token, safe='')}", quote=True)
                     self.send_html(

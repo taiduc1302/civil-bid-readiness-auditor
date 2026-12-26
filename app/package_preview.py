@@ -14,7 +14,8 @@ import zipfile
 from collections import Counter
 from typing import Any
 
-from csv_text import guard_csv_text
+from csv_text import guard_csv_text, unguard_csv_text
+from estimate_lines import LINE_COLUMNS, checked_lines
 from finding_review import REVIEW_STATUSES, validate_disposition
 from reference_validation import REFERENCE_STATUSES
 from strict_json import load_json_object
@@ -68,7 +69,7 @@ def _csv_rows(book: zipfile.ZipFile, name: str, fields: tuple[str, ...]) -> list
         headers = tuple(reader.fieldnames or ())
         if headers != fields:
             raise ValueError(
-                f"Verified review package {name} has unsupported columns; expected the package v1 schema."
+                f"Verified review package {name} has unsupported columns; expected those of its package version."
             )
         rows: list[dict[str, str]] = []
         for row in reader:
@@ -146,6 +147,7 @@ def inspect_review_package_members(
         reviews = _csv_rows(book, "review.csv", _REVIEW_FIELDS)
         names = set(book.namelist())
         references = _csv_rows(book, "references.csv", _REFERENCE_FIELDS) if "references.csv" in names else []
+        line_rows = _csv_rows(book, "lines.csv", LINE_COLUMNS) if "lines.csv" in names else None
 
     safety = manifest.get("safety")
     if not isinstance(safety, dict) or any(safety.get(key) is not expected for key, expected in _EXPECTED_SAFETY.items()):
@@ -158,6 +160,8 @@ def inspect_review_package_members(
         raise ValueError("Verified review package preview rejects packages that claim embedded original source bytes.")
     if contents.get("reference_checks_included") is not bool(references):
         raise ValueError("Verified review package manifest reference-check flag does not match package contents.")
+    if contents.get("estimate_lines_included", False) is not (line_rows is not None):
+        raise ValueError("Verified review package manifest estimate-line flag does not match package contents.")
 
     finding_by_id: dict[int, dict[str, str]] = {}
     for row in findings:
@@ -249,6 +253,12 @@ def inspect_review_package_members(
     if not isinstance(rows_reviewed, int) or isinstance(rows_reviewed, bool) or rows_reviewed < 0:
         raise ValueError("Verified review package manifest rows_reviewed must be a nonnegative integer.")
 
+    lines = None
+    if line_rows is not None:
+        named = [(row["sheet"], row["row"]) for row in findings if row["row"] != "0"]
+        named += [(row["sheet"], row["source_row"]) for row in references]
+        lines = checked_lines(line_rows, manifest, [(unguard_csv_text(sheet), row) for sheet, row in named])
+
     ordered_reviews = [review_by_id[finding_id] for finding_id in sorted(review_by_id)]
     return {
         "source_filename": source_filename,
@@ -264,6 +274,8 @@ def inspect_review_package_members(
         "reference_status_counts": {key: reference_counts.get(key, 0) for key in REFERENCE_STATUSES},
         "reference_metadata": list(manifest.get("reference_metadata", [])),
         "safety": dict(safety),
+        "line_total": None if lines is None else len(lines),
+        "estimate_lines": lines,
         "row_limit": row_limit,
         "session_restored": False,
     }
@@ -334,7 +346,8 @@ def snapshot_preview_body(preview: dict[str, Any]) -> str:
 <strong>Rows reviewed:</strong> {html.escape(str(preview.get('rows_reviewed', '')))}<br>
 <strong>Sheets reviewed:</strong> {sheets}<br>
 <strong>Findings:</strong> {preview.get('finding_total', 0)}<br>
-<strong>Reference checks:</strong> {preview.get('reference_total', 0)}</p>
+<strong>Reference checks:</strong> {preview.get('reference_total', 0)}<br>
+<strong>Estimate lines:</strong> {'not included' if preview.get('line_total') is None else f"{preview['line_total']}, with quantities, rates and amounts"}</p>
 <p><strong>Review states:</strong> {_counts_text(preview.get('review_status_counts', {}))}</p>
 <p><strong>Reference statuses:</strong> {_counts_text(preview.get('reference_status_counts', {}))}</p>
 <h3>Finding review snapshot</h3>

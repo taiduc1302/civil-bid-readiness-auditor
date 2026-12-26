@@ -215,8 +215,14 @@ def compare_review_packages(
     later_data: bytes,
 ) -> dict[str, Any]:
     """Compare two verified review snapshots and return evidence drift only."""
-    earlier = build_archived_review_session(earlier_filename, earlier_data)
-    later = build_archived_review_session(later_filename, later_data)
+    return compare_review_sessions(
+        build_archived_review_session(earlier_filename, earlier_data),
+        build_archived_review_session(later_filename, later_data),
+    )
+
+
+def compare_review_sessions(earlier: dict[str, Any], later: dict[str, Any]) -> dict[str, Any]:
+    """Compare two archived sessions, with findings and checks matched by row number."""
     finding_rows, finding_counts = _finding_deltas(earlier, later)
     reference_rows, reference_counts = _reference_deltas(earlier, later)
     metadata_rows, metadata_counts = _metadata_deltas(earlier, later)

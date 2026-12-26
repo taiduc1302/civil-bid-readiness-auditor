@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from audit_engine import findings_csv, management_summary_html
+from estimate_lines import lines_csv, session_lines
 from finding_review import findings_review_csv, review_metrics
 from package_preview import MAX_PACKAGE_ROWS, inspect_review_package_members
 from reference_metadata import reference_review_csv
@@ -20,6 +21,8 @@ from zip_safety import MEMBER_READ_ERRORS, is_directory_entry
 
 PACKAGE_FORMAT = "civil-estimate-review-package"
 PACKAGE_VERSION = 1
+# The same package plus lines.csv, for a comparison by content.
+LINES_PACKAGE_VERSION = 2
 INTEGRITY_FORMAT = "civil-estimate-review-package-integrity"
 INTEGRITY_VERSION = 1
 _FIXED_ZIP_TIME = (1980, 1, 1, 0, 0, 0)
@@ -36,8 +39,8 @@ def _safe_stem(filename: str) -> str:
     return cleaned or "review"
 
 
-def package_filename(source_filename: str) -> str:
-    return f"{_safe_stem(source_filename)}_review_package_v{PACKAGE_VERSION}.zip"
+def package_filename(source_filename: str, version: int = PACKAGE_VERSION) -> str:
+    return f"{_safe_stem(source_filename)}_review_package_v{version}.zip"
 
 
 def package_manifest(session: dict[str, Any]) -> dict[str, Any]:
@@ -89,13 +92,13 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def integrity_manifest(members: dict[str, bytes]) -> dict[str, Any]:
+def integrity_manifest(members: dict[str, bytes], version: int = PACKAGE_VERSION) -> dict[str, Any]:
     """Describe every non-integrity package member without creating a recursive hash."""
     return {
         "integrity_format": INTEGRITY_FORMAT,
         "integrity_version": INTEGRITY_VERSION,
         "package_format": PACKAGE_FORMAT,
-        "package_version": PACKAGE_VERSION,
+        "package_version": version,
         "members": {
             name: {"size_bytes": len(data), "sha256": _sha256(data)}
             for name, data in sorted(members.items())
@@ -122,14 +125,22 @@ def _require_verifiable_members(members: dict[str, bytes]) -> None:
         raise ValueError("Review package cannot be exported: it exceeds the 75 MB uncompressed verification limit.")
 
 
-def build_review_package(session: dict[str, Any]) -> tuple[bytes, str]:
-    """Return deterministic ZIP bytes and a safe download filename."""
+def build_review_package(session: dict[str, Any], with_lines: bool = False) -> tuple[bytes, str]:
+    """Return deterministic ZIP bytes and a safe download filename.
+
+    ``with_lines`` gives package version 2, which also holds every audited estimate line.
+    """
     if "result" not in session:
         raise ValueError("A completed audit result is required before exporting a review package.")
 
     result = session["result"]
     dispositions = session.get("dispositions", {})
     manifest = package_manifest(session)
+    version = PACKAGE_VERSION
+    if with_lines:
+        version = LINES_PACKAGE_VERSION
+        manifest["package_version"] = version
+        manifest["contents"]["estimate_lines_included"] = True
     members: dict[str, bytes] = {
         "manifest.json": (json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"),
         "findings.csv": findings_csv(result),
@@ -140,14 +151,17 @@ def build_review_package(session: dict[str, Any]) -> tuple[bytes, str]:
             "This package is a local review snapshot. It does not certify estimate correctness, bid readiness, reference authority, or HeavyBid import validity.\n"
             "Original estimate/reference file bytes are intentionally not included.\n"
             "integrity.json records SHA-256 and byte size for every other package member; integrity verification does not restore a review session or establish approval.\n"
+            + ("lines.csv holds every audited estimate line with its quantity, rate and amount. Share this package only with people who may see them.\n" if with_lines else "")
         ).encode("utf-8"),
     }
+    if with_lines:
+        members["lines.csv"] = lines_csv(session_lines(session))
     if session.get("reference_results"):
         members["references.csv"] = reference_review_csv(
             session["reference_results"], session.get("reference_metadata", [])
         )
 
-    integrity = integrity_manifest(members)
+    integrity = integrity_manifest(members, version)
     members["integrity.json"] = (
         json.dumps(integrity, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     ).encode("utf-8")
@@ -159,7 +173,7 @@ def build_review_package(session: dict[str, Any]) -> tuple[bytes, str]:
             _write_member(book, name, members[name])
     if output.tell() > MAX_PACKAGE_BYTES:
         raise ValueError("Review package cannot be exported: it exceeds the 50 MB verification limit.")
-    return output.getvalue(), package_filename(str(session.get("filename", "review")))
+    return output.getvalue(), package_filename(str(session.get("filename", "review")), version)
 
 
 def _validate_member_name(name: str) -> None:
@@ -217,7 +231,7 @@ def verify_review_package(data: bytes) -> dict[str, Any]:
         missing = sorted(_REQUIRED_MEMBERS - member_set)
         if missing:
             raise ValueError(f"Review package is missing required members: {', '.join(missing)}")
-        unexpected = sorted(member_set - _ALLOWED_MEMBERS)
+        unexpected = sorted(member_set - _ALLOWED_MEMBERS - {"lines.csv"})
         if unexpected:
             raise ValueError(f"Review package contains unexpected members: {', '.join(unexpected)}")
 
@@ -232,8 +246,13 @@ def verify_review_package(data: bytes) -> dict[str, Any]:
         integrity = _read_json(book, "integrity.json")
         if integrity.get("integrity_format") != INTEGRITY_FORMAT or not _is_version(integrity.get("integrity_version"), INTEGRITY_VERSION):
             raise ValueError("Review package integrity contract is unsupported.")
-        if integrity.get("package_format") != PACKAGE_FORMAT or not _is_version(integrity.get("package_version"), PACKAGE_VERSION):
+        version = integrity.get("package_version")
+        if integrity.get("package_format") != PACKAGE_FORMAT or not any(_is_version(version, known) for known in (PACKAGE_VERSION, LINES_PACKAGE_VERSION)):
             raise ValueError("Review package integrity metadata does not match the supported package identity.")
+        if version == LINES_PACKAGE_VERSION and "lines.csv" not in member_set:
+            raise ValueError("Review package is missing required members: lines.csv")
+        if version == PACKAGE_VERSION and "lines.csv" in member_set:
+            raise ValueError("Review package contains unexpected members: lines.csv")
         expected = integrity.get("members")
         if not isinstance(expected, dict):
             raise ValueError("Review package integrity metadata is missing member checksums.")
@@ -259,13 +278,13 @@ def verify_review_package(data: bytes) -> dict[str, Any]:
                 raise ValueError(f"Review package member SHA-256 does not match integrity metadata: {name}")
 
         manifest = _read_json(book, "manifest.json")
-        if manifest.get("package_format") != PACKAGE_FORMAT or not _is_version(manifest.get("package_version"), PACKAGE_VERSION):
+        if manifest.get("package_format") != PACKAGE_FORMAT or not _is_version(manifest.get("package_version"), version):
             raise ValueError("Review package manifest identity is unsupported.")
 
     verified = {
         "valid": True,
         "package_format": PACKAGE_FORMAT,
-        "package_version": PACKAGE_VERSION,
+        "package_version": version,
         "integrity_version": INTEGRITY_VERSION,
         "members_verified": len(actual_names),
         "reference_checks_included": "references.csv" in actual_names,

@@ -8,6 +8,8 @@ It is deliberately **not** estimate restoration and **not** deterministic re-aud
 
 Review-package v1 intentionally excludes the original estimate and reference file bytes. Therefore a continuation session cannot prove that the archived findings still describe the current project files.
 
+Version 2 also holds the audited estimate lines. A continuation keeps them for the next export and for the comparison by content; it does not audit them again.
+
 ## Entry gate
 
 Continuation is a separate flow from read-only package verification.
