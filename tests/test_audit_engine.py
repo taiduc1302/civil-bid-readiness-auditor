@@ -135,7 +135,7 @@ class AuditEngineTests(unittest.TestCase):
 
     def test_lump_sums_are_not_peers_of_each_other(self):
         prices = ("1000", "4000", "6000", "8000", "120000")
-        for unit, found in (("LS", []), ("Lump Sum", []), ("M", [6])):
+        for unit, found in (("LS", []), ("Lump Sum", []), ("L.S.", []), ("L/S", []), ("M", [6]), ("L/s", [6])):
             rows = [{"Description": f"Work {price}", "Quantity": "1", "Unit": unit, "Rate": price} for price in prices]
             with self.subTest(unit=unit):
                 self.assertEqual([item["row"] for item in audit({"Rows": rows})["findings"]], found)

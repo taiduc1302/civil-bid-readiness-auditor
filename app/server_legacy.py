@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Iterable
 from urllib.parse import parse_qs, quote, urlparse
 
-from audit_engine import FALLBACK_DESCRIPTION_NAMES, HEADER_CHOICE_ROWS, HEADER_SCAN_ROWS, InputError, OPTIONAL_FIELDS, REQUIRED_FIELDS, audit, column_map, findings_csv, header_is_recognized, header_row_choices, management_summary_html, normalize_name, parse_upload, parse_with_source_rows, rows_by_column, rows_not_audited, unclear_columns
+from audit_engine import FALLBACK_DESCRIPTION_NAMES, HEADER_CHOICE_ROWS, InputError, OPTIONAL_FIELDS, REQUIRED_FIELDS, audit, column_map, findings_csv, header_is_recognized, header_row_choices, management_summary_html, normalize_name, parse_upload, parse_with_source_rows, rows_by_column, rows_not_audited, unclear_columns
 from finding_review import REVIEW_STATUSES, default_dispositions, findings_review_csv, review_metrics, set_disposition
 from heavybid_adapter import PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT, ambiguous_required_fields, detect_heavybid_style_export, map_heavybid_style_headers, signature_columns
 from reference_validation import REFERENCE_STATUSES, build_reference_index, canonicalize_export_rows, parse_reference_csv, reference_results_csv, validate_export_rows
@@ -188,10 +188,8 @@ def _header_note(session: dict, sheet: str, headers: list[str]) -> str:
         title, text = "Too few columns.", f"Row {row} names {len(names)} column{'s' if len(names) != 1 else ''}, and an estimate needs at least four: {', '.join(REQUIRED_FIELDS)}. If another row holds the column names, {_ANOTHER_ROW}"
     elif header_is_recognized(headers):
         return ""
-    elif len(names) >= len(REQUIRED_FIELDS):
-        title, text = "Check the column names.", f"Fewer than three of the required columns have a name that this tool knows, so row {row}, which looks most like a header, was taken: {', '.join(names)}. If these are not the column names, {_ANOTHER_ROW}"
     else:
-        title, text = "No header row was found.", f"None of the first {HEADER_SCAN_ROWS} rows holds at least four column names (four filled cells without a number) above the first full row with a number, so the columns below come from row {row}: {', '.join(names)}. If another row holds the column names, {_ANOTHER_ROW}"
+        title, text = "Check the column names.", f"Fewer than three of the required columns have a name that this tool knows, so the first filled row, row {row}, was taken for the column names: {', '.join(names)}. If these are not the column names, {_ANOTHER_ROW}"
     return f"<div class='notice'><strong>{title}</strong> {html.escape(text)}</div>"
 
 

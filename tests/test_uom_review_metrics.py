@@ -14,7 +14,9 @@ class UomAndReviewMetricTests(unittest.TestCase):
         self.assertEqual(normalize_unit("HRS"), "hr")
         self.assertEqual(normalize_unit("Hours"), "hr")
         self.assertEqual(normalize_unit("EACH"), "ea")
-        self.assertEqual(normalize_unit("Lump Sum"), "ls")
+        for unit in ("LS", "L.S.", "LS.", "L/S", " L/S ", "LSUM", "lumpsum", "Lump", "Lump Sum", "lump-sum"):
+            self.assertEqual(normalize_unit(unit), "ls", unit)
+        self.assertEqual({normalize_unit(unit) for unit in ("L/s", "l/s", "L/S/m")}, {"l/s", "l/s/m"})  # litres per second
         self.assertEqual(normalize_unit("Metres"), "m")
         self.assertEqual(normalize_unit("m^3"), "m3")
 
@@ -36,6 +38,10 @@ class UomAndReviewMetricTests(unittest.TestCase):
             {"Description": "Operator", "Quantity": "2", "Unit": "Hours", "Rate": "50"},
         ]})
         self.assertNotIn("R010", {finding["rule_id"] for finding in result["findings"]})
+
+    def test_two_spellings_of_a_lump_sum_are_one_unit(self):
+        rows = [{"Description": "Survey", "Quantity": "1", "Unit": unit, "Rate": "500"} for unit in ("LS", "L.S.")]
+        self.assertEqual({finding["rule_id"] for finding in audit({"Rows": rows})["findings"]}, {"R008"})
 
     def test_rate_peer_group_uses_normalized_uom(self):
         result = audit({"Rows": [

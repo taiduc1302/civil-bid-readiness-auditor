@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from archived_review import build_archived_review_session
-from audit_engine import audit, parse_upload
+from audit_engine import audit, parse_with_source_rows, rows_by_column
 from content_delta import compare_by_content
 from finding_review import default_dispositions
 from reference_validation import build_reference_index, canonicalize_export_rows, parse_reference_csv, validate_export_rows
@@ -27,9 +27,10 @@ WORKBOOK_FIELDS = {
 }
 
 
-def audited(filename: str, data: bytes, mappings: dict[str, dict[str, str]]) -> dict:
-    """A session as the audit route leaves it."""
-    sheets = {sheet: rows for sheet, rows in parse_upload(filename, data).items() if sheet in mappings}
+def audited(filename: str, data: bytes, mappings: dict[str, dict[str, str]], chosen_rows: dict[str, int] | None = None) -> dict:
+    """A session as the audit route leaves it, with header rows chosen by hand if any are given."""
+    _, source_rows, header_rows = parse_with_source_rows(filename, data)
+    sheets = {sheet: rows for sheet, rows in rows_by_column(source_rows, {**header_rows, **(chosen_rows or {})}).items() if sheet in mappings}
     result = audit(sheets, mappings)
     return {"filename": filename, "result": result, "dispositions": default_dispositions(result), "mappings": mappings, "audit_sheets": sheets}
 
@@ -149,7 +150,7 @@ class LineTests(unittest.TestCase):
         later.insert(0, ["100", "A05", "SUB1", "Traffic control", "1", "LS", "5000", "5000", "Subcontract"])
         later[2][4:8] = ["130", "M", "100", "13000"]  # more pipe
         later[3][4], later[3][7] = "13000", "910"  # and its tax line
-        packages = [audited("estimate.xlsx", estimate_workbook(lines=lines), {"Resource lines": WORKBOOK_FIELDS}) for lines in (LINES, later)]
+        packages = [audited("estimate.xlsx", estimate_workbook(lines=lines), {"Resource lines": WORKBOOK_FIELDS}, {"Resource lines": 4}) for lines in (LINES, later)]
         result = compare(*packages)
         self.counts(result, UNCHANGED=5, CHANGED=2, ADDED=1)
         self.assertEqual(lines_of(result, "CHANGED"), [(6, 7, ["quantity", "amount"]), (7, 8, ["quantity", "amount"])])
