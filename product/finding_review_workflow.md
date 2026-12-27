@@ -14,6 +14,7 @@ Deterministic findings are review prompts, not verdicts. This workflow records t
 
 - Every finding starts as `Open`.
 - `Suppressed` always requires a nonblank reason.
+- A reason can hold at most 131,071 characters, the longest text that the exported review package can store and verify again.
 - Unknown statuses fail closed.
 - Unknown finding IDs fail closed.
 - Review state never edits source estimate values.

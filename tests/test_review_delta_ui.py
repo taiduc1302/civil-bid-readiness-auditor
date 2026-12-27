@@ -43,9 +43,9 @@ class ReviewDeltaUiTests(unittest.TestCase):
         conn.close()
         return status, response_headers, payload
 
-    def session(self):
+    def session(self, data: bytes | None = None):
         sample = ROOT / "samples" / "synthetic_civil_estimate.csv"
-        result = audit(parse_upload(sample.name, sample.read_bytes()))
+        result = audit(parse_upload(sample.name, data or sample.read_bytes()))
         return {
             "filename": sample.name,
             "result": result,
@@ -87,6 +87,7 @@ class ReviewDeltaUiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"Earlier review-package ZIP", page)
         self.assertIn(b"Later review-package ZIP", page)
+        self.assertIn(b"It does not show changed quantities, prices or totals, or new and deleted estimate lines", page)
         self.assertEqual(SESSIONS, {})
 
     def test_identical_packages_compare_without_creating_session(self):
@@ -114,6 +115,18 @@ class ReviewDeltaUiTests(unittest.TestCase):
         self.assertIn(b"Reviewed", page)
         self.assertNotIn(b"improved", page.lower())
         self.assertEqual(SESSIONS, {})
+
+    def test_the_result_says_what_an_inserted_line_does_to_the_matching(self):
+        head, lines = b"Description,Quantity,Unit,Rate\n", b"Curb,0,M,20\nSign,5,EA,0\n"
+        body, headers = self.multipart(
+            ("earlier.zip", self.package(self.session(head + lines))),
+            ("later.zip", self.package(self.session(head + b"Pipe,10,M,30\n" + lines))),
+        )
+        status, _, page = self.request("POST", "/compare-review-packages", body, headers)
+        self.assertEqual(status, 200)
+        self.assertIn(b"Added 2 | Removed 2 |", page)
+        self.assertIn(b"Findings are matched by row number.", page)
+        self.assertIn(b"Rows reviewed: 2 earlier, 3 later.", page)
 
     def test_missing_second_package_and_invalid_zip_fail_without_session(self):
         package = self.package(self.session())

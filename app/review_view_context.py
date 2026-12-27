@@ -1,7 +1,7 @@
 """Preserve presentation-only review view context across POST actions.
 
-The browser may echo its current query string in a hidden field. Only the
-explicitly supported findings/reference view keys are accepted; callers never
+The server writes the view it rendered into a hidden field of the review form, so
+the view also survives a page that answered a POST. Only the explicitly supported findings/reference view keys are accepted; callers never
 supply a redirect URL. The server always constructs a local `/results` URL for
 the current session token.
 """
@@ -12,7 +12,7 @@ from http import HTTPStatus
 from urllib.parse import parse_qs, quote, urlencode
 
 import server_legacy as _server
-from runtime_context import PAGE_KIND_REVIEW_FINDINGS, current_page_kind
+from runtime_context import PAGE_KIND_REVIEW_FINDINGS, current_page_kind, current_view_query
 
 FINDING_VIEW_KEYS = (
     "severity",
@@ -66,10 +66,8 @@ def results_return_url(token: str, raw: str = "", anchor: str = "findings") -> s
 
 
 def _view_context_markup() -> str:
-    return """
-<input type='hidden' name='view_query' id='review-view-query' value=''>
-<script>(function(){var e=document.getElementById('review-view-query');if(e){var q=window.location.search;e.value=q.charAt(0)==='?'?q.slice(1):q;}})();</script>
-"""
+    value = html.escape(sanitize_view_query(current_view_query()), quote=True)
+    return f"\n<input type='hidden' name='view_query' id='review-view-query' value='{value}'>\n"
 
 
 def _inject_view_context(body: str) -> str:

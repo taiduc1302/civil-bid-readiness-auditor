@@ -4,7 +4,7 @@
 
 | Field | Required | Accepted aliases |
 |---|---:|---|
-| `description` | yes | description, item, item description, bid item, scope |
+| `description` | yes | description, item description, resource description; without one of these: item, bid item, scope |
 | `quantity` | yes | quantity, qty, quantity total |
 | `unit` | yes | unit, uom, unit of measure |
 | `rate` | yes | rate, unit rate, price, unit price |
@@ -16,7 +16,9 @@
 | `resource_type` | no | resource type, resource class, cost type |
 | `resource_code` | no | resource code, resource id, resource no, resource number |
 
-Rows retain original text values and a private `__source_row` parser field; published findings use `sheet` and `row` evidence fields. Supported numeric values are finite base-10 decimals and may include currency symbols, commas, and percent signs. `NaN`, `Infinity`, and `-Infinity` are invalid; formula text is not executed or evaluated.
+If several columns fit a required field, for example `Quantity` and `Qty`, or two columns named `Rate`, none is preselected: the mapping page names them all, and the sheet stays out until the reviewer has chosen; an audit without that choice is refused. The file cannot show which one applies, and a weaker name never stands in: with two `Description` columns, `Item` is not taken for the description. If no column has a description name, `Item`, `Bid Item` or `Scope` is preselected instead, and the page asks to check it, because it may hold item numbers. An optional field is left open only when its first accepted name occurs more than once. If an optional field has two different names, for example `Amount` and `Total`, the first name in the table is preselected without a remark, so check it.
+
+A line break inside a column name is read as a space. Rows retain original text values and a private `__source_row` parser field; published findings use `sheet` and `row` evidence fields. Supported numeric values are finite base-10 decimals and may include currency symbols, commas, and percent signs. `NaN`, `Infinity`, and `-Infinity` are invalid; formula text is not executed or evaluated.
 
 ## Optional estimating hierarchy
 
@@ -28,7 +30,7 @@ The hierarchy is not required and is not treated as a vendor-specific HeavyBid s
 
 ## Conservative UOM normalization
 
-The auditor normalizes only spelling or notation variants that do not require a quantity conversion. Examples include `HR / HRS / HOUR -> hr`, `EA / EACH -> ea`, `LS / LUMP SUM -> ls`, and common metre/square-metre/cubic-metre notation variants.
+The auditor normalizes only spelling or notation variants that do not require a quantity conversion. Examples include `HR / HRS / HOUR -> hr`, `EA / EACH -> ea`, `LS / L.S. / LSUM / LUMP SUM -> ls` (`L/S` in capitals only, because `L/s` is litres per second), and common metre/square-metre/cubic-metre notation variants.
 
 Measurement bases that can carry different physical or commercial meaning remain distinct. In particular:
 

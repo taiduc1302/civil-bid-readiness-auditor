@@ -103,7 +103,12 @@ def session_scope(
                 if touch:
                     session["last_access"] = current
                 active = session
-        yield active
+        try:
+            yield active
+        finally:
+            if active is not None and touch and now is None:
+                # The time a long operation took is use, not idle time.
+                active["last_access"] = _clock()
 
 
 def expire_sessions(

@@ -41,6 +41,14 @@ class HeavyBidStyleAdapterTests(unittest.TestCase):
         self.assertNotIn("bid_item", mapping)
         self.assertNotIn("activity", mapping)
 
+    def test_detection_fails_closed_when_two_headers_claim_one_required_field(self):
+        headers = ["Bid Item", "Activity Code", "Resource Type", "Description", "Quantity", "Unit", "Rate"]
+        self.assertTrue(detect_heavybid_style_export(headers))
+        self.assertTrue(detect_heavybid_style_export([*headers, "Bid Item Description"]))
+        for extra in ("Qty", "UOM", "Unit Price", "Resource Description", "quantity"):
+            with self.subTest(extra=extra):
+                self.assertFalse(detect_heavybid_style_export([*headers, extra]))
+
     def test_header_mapping_is_not_fuzzy(self):
         mapping = map_heavybid_style_headers([
             "Bid Item-ish", "Activity-ish", "Resource Kind", "Resource Description",

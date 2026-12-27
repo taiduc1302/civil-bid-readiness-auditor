@@ -84,6 +84,12 @@ class SessionIdleHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertGreater(SESSIONS[token]["last_access"], previous)
 
+    def test_starting_a_structured_demo_removes_idle_sessions(self):
+        SESSIONS["idle"] = {"created": 0.0, "last_access": time.monotonic() - 31 * 60, "sheets": {}}
+        status, _, _ = self.request("POST", "/sample-structured", b"", {"Content-Length": "0"})
+        self.assertEqual(status, 200)
+        self.assertNotIn("idle", SESSIONS)
+
     def test_idle_session_expires_on_next_lookup(self):
         token = self.audited_sample()
         SESSIONS[token]["last_access"] = time.monotonic() - legacy.SESSION_TTL_SECONDS - 1.0

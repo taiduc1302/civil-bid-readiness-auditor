@@ -84,6 +84,41 @@ class ReviewPackageIntegrityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsupported directory entries"):
             verify_review_package(self.make_zip(members, directory="ignored-folder"))
 
+    def test_directory_marked_only_by_attributes_fails_closed(self):
+        members = self.members(self.package())
+        for attributes in (0o40755 << 16, 0x10):
+            with self.subTest(attributes=attributes):
+                output = io.BytesIO()
+                with zipfile.ZipFile(output, "w") as book:
+                    for name, data in members.items():
+                        info = zipfile.ZipInfo(name)
+                        info.external_attr = attributes if name == "manifest.json" else 0o644 << 16
+                        book.writestr(info, data)
+                with self.assertRaisesRegex(ValueError, "directory entries"):
+                    verify_review_package(output.getvalue())
+
+    def test_damaged_compressed_data_is_a_validation_error(self):
+        package = bytearray(self.package())
+        with zipfile.ZipFile(io.BytesIO(bytes(package))) as book:
+            info = book.getinfo("findings.csv")
+        start = info.header_offset + 30 + len(info.filename)
+        package[start:start + 40] = b"\xff" * 40
+        with self.assertRaisesRegex(ValueError, "could not be read safely"):
+            verify_review_package(bytes(package))
+
+    def test_versions_must_be_integers(self):
+        for member, field in (("integrity.json", "integrity_version"), ("integrity.json", "package_version"), ("manifest.json", "package_version")):
+            with self.subTest(member=member, field=field):
+                members = self.members(self.package())
+                changed = json.loads(members[member])
+                changed[field] = True
+                members[member] = json.dumps(changed).encode()
+                if member != "integrity.json":
+                    members.pop("integrity.json")
+                    members["integrity.json"] = json.dumps(integrity_manifest(members)).encode()
+                with self.assertRaisesRegex(ValueError, "unsupported|does not match the supported"):
+                    verify_review_package(self.make_zip(members))
+
     def test_duplicate_member_names_fail_closed(self):
         members = self.members(self.package())
         with self.assertRaisesRegex(ValueError, "duplicate member names"):

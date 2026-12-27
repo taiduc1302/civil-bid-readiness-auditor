@@ -4,10 +4,16 @@ This layer checks exported Activity and Resource codes against an explicitly sup
 
 ## What it can report
 
-- `MATCH` — exact code exists and the supplied UOM is compatible after conservative spelling normalization.
+- `MATCH` — exact code exists. The supplied UOM is also compatible after conservative spelling normalization, unless the message says that the unit was not compared: the reference or the export row has no unit, both hold a placeholder, or an Activity check met a row with a Resource Code.
 - `UNIT_MISMATCH` — exact code exists but supplied UOM differs; no conversion is attempted.
 - `NO_MATCH` — supplied code is absent from the governed reference snapshot.
-- `NOT_CHECKED` — no source code was supplied.
+- `NOT_CHECKED` — no source code was supplied, or only a placeholder for one.
+
+The unit in a row with a Resource Code belongs to that resource, for example `HR` for an excavator, not to its parent Activity, for example `BCY`. The validator does not compare it with the Activity reference unit. The message of the check states that. The results page counts all checks whose unit was not compared, for this reason or because one side has no unit, because the default view shows exceptions only. In a package of an earlier version that is opened again, a check of an export row without a unit is not counted, because the package does not show it.
+
+A row without a Resource Code, as in an export that holds only Activities, has its unit compared with the Activity reference unit. A Resource Type alone (`Labor`, `Subcontract`) does not change that, because exports of Activities have such a column too. An export that lists resources without codes therefore gets unit mismatches for them; the message says that the audit has no Resource Code for the row. The same happens if the Resource Code column was not mapped.
+
+An entry that stands for "no code" is treated like a blank, for the Activity as for the Resource, and the check shows the entry. These are `N/A` in its spellings (`N.A.`, `(N/A)`), `NULL`, spreadsheet errors such as `#N/A`, `#REF!` or `#NAME?`, and an entry without a letter or digit, such as `-`. `0` (also `0.00`) is one of them because Excel writes it for a link to an empty cell; it counts as a code only if the supplied reference lists it. Words such as `NA`, `NONE` or `TBD` and numbers such as `10` or `000` can be real codes, so they count as codes: replace them with a blank before the upload if they mean "none". `N/A`, `NULL` or a spreadsheet error as the unit on both sides counts as not compared; on one side only it stays a `UNIT_MISMATCH`.
 
 ## Governance rules
 

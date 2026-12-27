@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import sys
 import unittest
 import zipfile
@@ -110,6 +111,13 @@ class AuditEngineTests(unittest.TestCase):
         ]})
         self.assertIn("R009", {item["rule_id"] for item in result["findings"]})
 
+    def test_lines_that_differ_only_in_quantity_do_not_conflict(self):
+        line = {"Description": "Tax 7%", "Unit": "%", "Rate": "0.07", "Bid Item No": "100", "Activity Code": "PIPE"}
+        rows = [{**line, "Quantity": "2000"}, {**line, "Quantity": "1500"}]
+        self.assertEqual(audit({"Rows": rows})["findings"], [])
+        rows[1]["Rate"] = "0.05"
+        self.assertEqual([item["rule_id"] for item in audit({"Rows": rows})["findings"]], ["R009", "R009"])
+
     def test_rate_outliers_are_compared_only_with_peer_unit_and_class(self):
         rows = [
             {"Description": "Excavator A", "Quantity": "1", "Unit": "HR", "Rate": "180", "Resource Type": "Equipment"},
@@ -124,6 +132,13 @@ class AuditEngineTests(unittest.TestCase):
         self.assertEqual(outliers[0]["row"], 5)
         self.assertIn("unit hr", outliers[0]["evidence"])
         self.assertIn("class equipment", outliers[0]["evidence"])
+
+    def test_lump_sums_are_not_peers_of_each_other(self):
+        prices = ("1000", "4000", "6000", "8000", "120000")
+        for unit, found in (("LS", []), ("Lump Sum", []), ("L.S.", []), ("L/S", []), ("M", [6]), ("L/s", [6])):
+            rows = [{"Description": f"Work {price}", "Quantity": "1", "Unit": unit, "Rate": price} for price in prices]
+            with self.subTest(unit=unit):
+                self.assertEqual([item["row"] for item in audit({"Rows": rows})["findings"]], found)
 
     def test_different_units_do_not_create_global_rate_outlier(self):
         rows = [
@@ -165,6 +180,23 @@ class AuditEngineTests(unittest.TestCase):
         self.assertIn("'=SUM(A1:A2)", exported)
         self.assertIn("does not validate", summary)
         self.assertIn("synthetic.csv", summary)
+
+    def test_bundled_expected_result_describes_the_current_engine(self):
+        root = Path(__file__).resolve().parents[1]
+        expected = json.loads((root / "samples" / "expected_synthetic_result.json").read_text(encoding="utf-8"))
+        sample = root / "samples" / expected["input"]
+        result = audit(parse_upload(sample.name, sample.read_bytes()))
+        self.assertEqual(expected["rows_reviewed"], result["rows_reviewed"])
+        self.assertEqual(expected["score"], result["score"])
+        self.assertEqual(expected["counts"], result["counts"])
+        self.assertEqual(expected["rule_ids_in_order"], [item["rule_id"] for item in result["findings"]])
+
+    def test_explicit_blank_mapping_is_not_replaced_by_detection(self):
+        rows = {"Rows": [{"Description": "Pipe", "Quantity": "2", "Unit": "EA", "Rate": "10", "Amount": "999"}]}
+        self.assertIn("R011", {item["rule_id"] for item in audit(rows)["findings"]})
+        self.assertNotIn("R011", {item["rule_id"] for item in audit(rows, {"Rows": {"amount": ""}})["findings"]})
+        with self.assertRaisesRegex(InputError, "rate"):
+            audit(rows, {"Rows": {"rate": ""}})
 
 
 if __name__ == "__main__":

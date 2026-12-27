@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible bid-readiness problem
+description: Report a reproducible estimate-review problem
 title: "[Bug]: "
 body:
   - type: textarea

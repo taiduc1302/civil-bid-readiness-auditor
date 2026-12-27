@@ -6,6 +6,8 @@ import hashlib
 import io
 from typing import Any
 
+from csv_text import guard_csv_text
+
 REFERENCE_ROLES = ("activity", "resource")
 
 
@@ -39,11 +41,6 @@ def metadata_by_role(metadata: list[dict[str, Any]] | None) -> dict[str, dict[st
     return result
 
 
-def _safe_csv(value: Any) -> str:
-    text = str(value)
-    return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
-
-
 def reference_review_csv(reference_results: list[dict[str, Any]], metadata: list[dict[str, Any]] | None = None) -> bytes:
     """Export reference checks with role-linked evidence metadata and sheet linkage."""
     fields = [
@@ -65,5 +62,5 @@ def reference_review_csv(reference_results: list[dict[str, Any]], metadata: list
             "reference_sha256": meta.get("sha256", ""),
             "authority_status": meta.get("authority_status", ""),
         })
-        writer.writerow({field: _safe_csv(row.get(field, "")) for field in fields})
+        writer.writerow({field: guard_csv_text(row.get(field, "")) for field in fields})
     return output.getvalue().encode("utf-8")

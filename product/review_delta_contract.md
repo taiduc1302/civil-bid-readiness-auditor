@@ -10,6 +10,8 @@ Before comparison, both packages must pass the existing ZIP/integrity and semant
 
 The comparator must never claim that a changed finding, human disposition, or reference result is an improvement, regression, approval, or bid-readiness signal. It reports evidence drift only.
 
+Each package may hold at most **1000 findings and 1000 reference checks**, the same limit as archived continuation. A larger package can still be verified, but it cannot be compared and the page says so.
+
 ## Finding comparison
 
 Findings are aligned by the deterministic anchor `(sheet, row, rule_id, field)`. Duplicate anchors fail closed because an ambiguous comparison would be misleading.
@@ -24,6 +26,8 @@ Each aligned finding is classified as:
 - `EVIDENCE_AND_REVIEW_CHANGED` — both changed
 
 Anchors present only in the later snapshot are `ADDED`; anchors present only in the earlier snapshot are `REMOVED`.
+
+The row number is part of the anchor, because a review package holds no estimate line and most findings do not name theirs. A line inserted or deleted between two versions therefore turns the unchanged findings below it into `REMOVED` plus `ADDED`, separates them from their earlier review state, and can align findings of two different lines. The result page says so and shows the rows reviewed on both sides. Matching by content needs a new package field and comparison version.
 
 ## Reference comparison
 
@@ -63,6 +67,8 @@ Member names, JSON serialization, CSV ordering, ZIP member ordering, and ZIP tim
 
 The export does not embed the original review-package ZIPs, original estimate/reference bytes, or session-only Operational Crew/Production evidence. Operational evidence is not part of review-package v1 and therefore is not reconstructed or invented during Review Delta export.
 
+A comparison whose bundle would exceed the verifier's own limits (25 MB per member, 75 MB uncompressed, 50 MB ZIP) is refused at export.
+
 Export creation fails closed unless the comparison continues to assert `session_created=false`, `re_audit_performed=false`, `correctness_inferred=false`, `readiness_inferred=false`, and `heavybid_import_validated=false`.
 
 ## Independent portable-export verification
@@ -70,6 +76,8 @@ Export creation fails closed unless the comparison continues to assert `session_
 A separate local `/verify-review-delta` flow accepts one `civil-estimate-review-delta-export` v1 ZIP. Verification runs entirely in memory, writes nothing to disk, and creates no review session.
 
 The verifier requires the exact supported root-file member set and rejects directory entries, duplicate names, unsafe paths, missing/unexpected members, unreadable ZIP content, unsupported identities, oversized members, and excessive total uncompressed size.
+
+JSON members with a repeated key, extreme nesting, or a boolean where a version number is required are rejected.
 
 After ZIP structure checks, `integrity.json` must exactly describe every non-integrity member by byte size and SHA-256. Integrity success alone is not sufficient. The verifier then treats `review_delta.json` as the canonical archived comparison evidence and enforces:
 
@@ -81,11 +89,27 @@ After ZIP structure checks, `integrity.json` must exactly describe every non-int
 - at most one metadata row per supported `activity` / `resource` role;
 - supported change-type vocabularies only;
 - string-only changed-field lists;
+- the exact v1 field set and value types of the comparison, both package lineages, and every row, anchor, evidence and review object; unknown or missing fields are rejected;
+- known values only: rule ID and the one severity of that rule, reference status and type, review state, source session mode, and the authority status `NOT_ESTABLISHED_BY_APP`;
+- the finding IDs of each package run from 1 without a gap or a repeat, and its `rows_reviewed` is at least 1 and not lower than the number of rows that its findings, or its checks of one reference type, name;
+- no negative row or file size, reference source rows from 1, and a well-formed SHA-256 for every reference file;
+- one content per hash: if both sides carry the same package SHA-256, their lineages (apart from the package filename) and every row must be equal; one reference file SHA-256 has one size, in both roles and on both sides, and gives one answer for a code: not listed, or listed with one reference code and one unit. A unit that is blank on one side only passes, because earlier versions read a unit column with spaces around its name as blank. Those versions also lost an apostrophe before a formula sign (`'-5` became `-5`), so a code that starts with such a sign is not compared, and apostrophes in front of a unit are ignored;
+- `MATCH` and `UNIT_MISMATCH` name the checked code as the reference code; `NO_MATCH` and `NOT_CHECKED` carry no reference code or unit;
+- lineage identity: a valid package SHA-256, the supported package format/version/integrity version, and `same_*` flags that agree with the two lineages;
+- before/after evidence that belongs to its own anchor;
+- change types and changed-field lists derived again from the before/after evidence with the same rules as the comparator;
 - finding/reference/reference-metadata summary counts recomputed from the actual change rows.
 
 From that canonical JSON evidence, the verifier deterministically regenerates the expected manifest and all three CSVs and requires exact agreement with the archived bytes. It also requires the supported README safety text. Therefore a bundle that has merely been internally re-hashed after altering counts, change types, anchors, manifest fields, or CSV evidence fails closed.
 
-Successful verification returns only bounded escaped preview evidence plus lineage/count metadata. It proves **bundle structure, hashes, and internal semantic consistency only**. It does not prove that either underlying estimate is correct, that either original review package still matches current project/source files, that a reference was authoritative, that any change is an improvement/regression, or that HeavyBid import is valid.
+Successful verification returns only bounded escaped preview evidence plus lineage/count metadata; each previewed text is cut at 500 characters while the ZIP keeps it in full. It proves **bundle structure, hashes, and internal semantic consistency only**. Someone who edits a bundle and renews its hashes can still change whatever nothing else in the bundle contradicts. Verification does not prove:
+
+- that this app wrote the bundle, or that the packages and reference files behind the recorded SHA-256 values exist; compare the values with the original files;
+- that the findings and checks follow from the estimate, because its rows are not in the bundle: a finding left out with the others renumbered, a `MATCH` in place of a `UNIT_MISMATCH`, or a higher `rows_reviewed` is not noticed;
+- what a reference file really lists: only checks that name the same file and contradict each other are noticed;
+- that the free text (messages, evidence, reasons, codes, sheet names, filenames, revision labels) is what the app wrote, or that a message fits its status;
+- which snapshot is older: `earlier` and `later` are the order in which the two packages were chosen;
+- that either estimate is correct, that a review package still matches the current project files, that a reference was authoritative, that a change is an improvement or a regression, or that HeavyBid import is valid.
 
 Session-only Operational Crew/Production evidence remains outside review-package v1 and delta-export v1 and is never reconstructed or inferred during verification.
 
@@ -93,6 +117,7 @@ Session-only Operational Crew/Production evidence remains outside review-package
 
 - no deterministic re-audit;
 - no estimate/source restoration;
+- no list of changed quantities, prices, totals or estimate lines, because a review package holds none; the page says so;
 - no automatic disposition changes;
 - no reference reruns;
 - no HeavyBid writer/import action;

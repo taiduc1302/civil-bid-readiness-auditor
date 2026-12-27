@@ -2,12 +2,15 @@
 
 This module never invents codes or repairs estimate values. It reports whether
 exported Activity/Resource codes are found in a governed reference snapshot and
-whether explicitly supplied units agree after conservative UOM normalization.
+whether explicitly supplied units agree after conservative UOM normalization. The
+unit of a row with a Resource Code belongs to that resource, so it is compared with
+the Resource reference only; the unit of a row without one is the Activity's.
 """
 from __future__ import annotations
 
 import csv
 import io
+import re
 from typing import Any, Iterable
 
 from audit_engine import normalize_name, normalize_unit
@@ -15,6 +18,25 @@ from audit_engine import normalize_name, normalize_unit
 
 REFERENCE_STATUSES = ("MATCH", "UNIT_MISMATCH", "NO_MATCH", "NOT_CHECKED")
 MAX_REFERENCE_BYTES = 5 * 1024 * 1024
+# Every MATCH for the code alone says so in these words; the results page counts them.
+UNIT_NOT_COMPARED = "the unit was not compared because"
+RESOURCE_ROW_MESSAGE = (
+    f"Exact governed Activity code match; {UNIT_NOT_COMPARED} it belongs to the resource that this row names."
+)
+ACTIVITY_MISMATCH_MESSAGE = (
+    "Source unit differs from the supplied Activity unit; no conversion was attempted. "
+    "The audit has no Resource Code for this row, so its unit was taken as the Activity's."
+)
+# What people, databases and spreadsheets write where there is no code or unit (#REF!, Err:502).
+_PLACEHOLDER = re.compile(r"\W*(n[/.]a|null)\W*|#\S+[!?]|err:\d+")
+
+
+def refuse_repeated_columns(headers: Iterable[str], used: Iterable[str]) -> None:
+    """Refuse a column that is read and occurs twice; the last one would win without a word."""
+    names = [normalize_name(header) for header in headers]
+    for column in used:
+        if names.count(normalize_name(column)) > 1:
+            raise ValueError(f"Reference CSV has more than one column named {column}. Keep the one that applies.")
 
 
 def parse_reference_csv(data: bytes, code_field: str) -> list[dict[str, str]]:
@@ -28,14 +50,17 @@ def parse_reference_csv(data: bytes, code_field: str) -> list[dict[str, str]]:
     except UnicodeDecodeError as exc:
         raise ValueError("Reference CSV must be UTF-8 encoded.") from exc
     try:
-        reader = csv.DictReader(io.StringIO(text))
+        reader = csv.DictReader(io.StringIO(text), strict=True)
         headers = [str(header or "").strip() for header in (reader.fieldnames or [])]
+        # Rows must be read under the same trimmed names that are matched below.
+        reader.fieldnames = headers
         normalized = {normalize_name(header): header for header in headers if header}
         code_key = normalize_name(code_field)
         required = {code_key, "unit"}
         missing = [name for name in required if name not in normalized]
         if missing:
             raise ValueError(f"Reference CSV is missing required columns: {', '.join(sorted(missing))}")
+        refuse_repeated_columns(headers, (code_field, "unit", "description"))
         code_header = normalized[code_key]
         unit_header = normalized["unit"]
         description_header = normalized.get("description")
@@ -53,16 +78,33 @@ def parse_reference_csv(data: bytes, code_field: str) -> list[dict[str, str]]:
     return rows
 
 
+def _text(value: Any) -> str:
+    """Text of a cell; only None is missing, so the code 0 stays a code."""
+    return "" if value is None else str(value).strip()
+
+
+def _is_code(value: Any, reference_index: dict[str, dict[str, str]] | None = None) -> bool:
+    """False for a blank, a placeholder, and signs without a letter or digit.
+
+    Excel writes 0 for a link to an empty cell, so 0 is a code only if the supplied
+    reference lists it.
+    """
+    text = normalize_name(_text(value))
+    if re.fullmatch(r"0([.,]0+)?", text):
+        return text in (reference_index or {})
+    return any(char.isalnum() for char in text) and not _PLACEHOLDER.fullmatch(text.replace(" ", ""))
+
+
 def build_reference_index(rows: Iterable[dict[str, Any]], code_field: str, unit_field: str = "unit") -> dict[str, dict[str, str]]:
     """Build a normalized exact-code index from an explicit reference snapshot."""
     index: dict[str, dict[str, str]] = {}
     for row in rows:
-        raw_code = str(row.get(code_field, "") or "").strip()
+        raw_code = _text(row.get(code_field))
         if not raw_code:
             continue
         key = normalize_name(raw_code)
         if key in index:
-            raise ValueError(f"Duplicate reference code: {raw_code}")
+            raise ValueError(f"Duplicate reference code: {raw_code}. Keep one row for each code.")
         index[key] = {
             "code": raw_code,
             "description": str(row.get("description", "") or "").strip(),
@@ -75,10 +117,11 @@ def build_reference_index(rows: Iterable[dict[str, Any]], code_field: str, unit_
 
 def validate_code(code: Any, unit: Any, reference_index: dict[str, dict[str, str]]) -> dict[str, str]:
     """Validate one exported code against a governed exact-code reference."""
-    raw_code = str(code or "").strip()
-    raw_unit = str(unit or "").strip()
-    if not raw_code:
-        return {"status": "NOT_CHECKED", "code": "", "reference_code": "", "reference_unit": "", "message": "No source code supplied."}
+    raw_code = _text(code)
+    raw_unit = _text(unit)
+    if not _is_code(raw_code, reference_index):
+        message = "No source code supplied; the entry is a placeholder or a spreadsheet error, not a code." if raw_code else "No source code supplied."
+        return {"status": "NOT_CHECKED", "code": raw_code, "reference_code": "", "reference_unit": "", "message": message}
 
     reference = reference_index.get(normalize_name(raw_code))
     if reference is None:
@@ -94,12 +137,18 @@ def validate_code(code: Any, unit: Any, reference_index: dict[str, dict[str, str
             "message": "Source unit differs from the supplied reference unit; no conversion was attempted.",
         }
 
+    message = "Exact governed reference match."
+    if not ref_unit or not raw_unit:
+        missing = "the reference" if not ref_unit else "the export row"
+        message = f"Exact governed reference code match; {UNIT_NOT_COMPARED} {missing} has no unit."
+    elif _PLACEHOLDER.fullmatch(normalize_unit(raw_unit).replace(" ", "")):
+        message = f"Exact governed reference code match; {UNIT_NOT_COMPARED} both sides hold a placeholder."
     return {
         "status": "MATCH",
         "code": raw_code,
         "reference_code": reference["code"],
         "reference_unit": ref_unit,
-        "message": "Exact governed reference match.",
+        "message": message,
     }
 
 
@@ -131,7 +180,16 @@ def validate_export_rows(
         unit = row.get("unit", row.get("Unit", ""))
         if activity_reference is not None:
             activity_code = row.get("activity", row.get("Activity Code", ""))
-            check = validate_code(activity_code, unit, activity_reference)
+            # In a resource row the unit (HR, EA, ...) is the resource's, not its
+            # parent Activity's (BCY, M, ...): only the code is checked, and the
+            # message says so. A type alone does not make a resource row: exports of
+            # Activities have a Cost Type too, and their units must be compared.
+            names_resource = any(_is_code(row.get(key), resource_reference) for key in ("resource_code", "Resource Code"))
+            check = validate_code(activity_code, "" if names_resource else unit, activity_reference)
+            if names_resource and check["status"] == "MATCH":
+                check["message"] = RESOURCE_ROW_MESSAGE
+            elif check["status"] == "UNIT_MISMATCH":
+                check["message"] = ACTIVITY_MISMATCH_MESSAGE
             results.append({"sheet": sheet, "source_row": source_row, "reference_type": "activity", **check})
         if resource_reference is not None:
             resource_code = row.get("resource_code", row.get("Resource Code", ""))

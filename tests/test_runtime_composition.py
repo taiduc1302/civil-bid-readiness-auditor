@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "app"))
 import onboarding
 import package_verification
 import reference_session
+import server
 import server_legacy as legacy
 from runtime_composition import compose_public_runtime, public_feature_names
 from runtime_context import PAGE_KIND_REVIEW_FINDINGS, page_context
@@ -94,6 +95,10 @@ class RuntimeCompositionUnitTests(unittest.TestCase):
         )
         self.assertEqual(before, after)
         self.assertIn("Fictional training data only", onboarding.guide_body())
+
+    def test_exported_page_renderer_is_the_composed_one(self):
+        self.assertIs(server.page, legacy.page)
+        self.assertIn(b"lang='en'", server.page("Title", "<p>Body</p>"))
 
     def test_explicit_page_kind_not_display_title_controls_review_augmentation(self):
         plain = legacy.page("Audit results", _REVIEW_BODY).decode("utf-8")

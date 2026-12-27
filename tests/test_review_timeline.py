@@ -19,6 +19,7 @@ from review_package import build_review_package
 from review_timeline import (
     MAX_TIMELINE_FINDING_DETAILS_PER_TRANSITION,
     _bounded_detail_category,
+    _register_snapshot,
     build_review_timeline,
 )
 
@@ -157,18 +158,23 @@ class ReviewTimelineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "connected acyclic linear chain|disconnected"):
             build_review_timeline([("ab.zip", ab), ("cd.zip", cd)])
 
+    def assert_lineage_refused(self, comparison, field, timeline_message):
+        """Such a Delta bundle can no longer be built; the Timeline keeps its own check behind that."""
+        with self.assertRaisesRegex(ValueError, field):
+            build_review_delta_export(comparison)
+        with self.assertRaisesRegex(ValueError, timeline_message):
+            _register_snapshot({}, comparison["earlier"])
+
     def test_invalid_sha_and_conflicting_same_snapshot_metadata_fail_closed(self):
         a, b, c, _d = self.package_chain()
         ab_result = compare_review_packages("A.zip", a, "B.zip", b)
         ab_result["earlier"]["package_sha256"] = "not-a-sha"
-        invalid_sha = build_review_delta_export(ab_result)[0]
-        bc = self.delta("B.zip", b, "C.zip", c)
-        with self.assertRaisesRegex(ValueError, "valid review-package SHA-256"):
-            build_review_timeline([("invalid.zip", invalid_sha), ("bc.zip", bc)])
+        self.assert_lineage_refused(ab_result, "package_sha256", "valid review-package SHA-256")
 
         ab = self.delta("A.zip", a, "B.zip", b)
         bc_result = compare_review_packages("B-renamed.zip", b, "C.zip", c)
         bc_result["earlier"]["source_filename"] = "conflicting-source.csv"
+        bc_result["same_source_filename"] = False
         conflicting = build_review_delta_export(bc_result)[0]
         with self.assertRaisesRegex(ValueError, "conflicting snapshot lineage"):
             build_review_timeline([("ab.zip", ab), ("conflict.zip", conflicting)])
@@ -182,15 +188,11 @@ class ReviewTimelineTests(unittest.TestCase):
 
         ab_result = compare_review_packages("A.zip", a, "B.zip", b)
         ab_result["earlier"]["package_version"] = 2
-        unsupported_package = build_review_delta_export(ab_result)[0]
-        with self.assertRaisesRegex(ValueError, "review-package version 1"):
-            build_review_timeline([("unsupported-package.zip", unsupported_package), ("bc.zip", bc)])
+        self.assert_lineage_refused(ab_result, "package_version", "review-package version 1")
 
         ab_result = compare_review_packages("A.zip", a, "B.zip", b)
         ab_result["earlier"]["integrity_version"] = 2
-        unsupported_integrity = build_review_delta_export(ab_result)[0]
-        with self.assertRaisesRegex(ValueError, "integrity version 1"):
-            build_review_timeline([("unsupported-integrity.zip", unsupported_integrity), ("bc.zip", bc)])
+        self.assert_lineage_refused(ab_result, "integrity_version", "integrity version 1")
 
     def test_minimum_and_maximum_bundle_counts_are_bounded(self):
         _a, _b, _c, ab, _bc = self.valid_chain()

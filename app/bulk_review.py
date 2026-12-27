@@ -3,7 +3,7 @@
 The module never mutates deterministic findings or governed reference data.
 Bulk application returns a new dispositions mapping only after the current
 finding identities and expected human states still match the approved plan.
-No browser/session bulk control is wired here.
+The browser flow that uses it lives in ``bulk_review_ui``.
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import json
 import re
 from typing import Any, Iterable
 
-from finding_review import set_disposition, validate_disposition
+from finding_review import require_storable_reason, set_disposition, validate_disposition
 
 PLAN_FORMAT = "civil-estimate-bulk-review-plan"
 PLAN_VERSION = 2
@@ -27,6 +27,8 @@ def _finding_identity(finding: dict[str, Any]) -> dict[str, Any]:
         "row": str(finding.get("row", "")),
         "field": str(finding.get("field", "")),
         "message": str(finding.get("message", "")),
+        "evidence": str(finding.get("evidence", "")),
+        "recommended_action": str(finding.get("recommended_action", "")),
     }
 
 
@@ -56,16 +58,26 @@ def _normalize_ids(finding_ids: Iterable[Any]) -> list[int]:
     for value in raw:
         if isinstance(value, bool):
             raise ValueError("Bulk review finding ids must be integers, not booleans.")
-        try:
-            finding_id = int(value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"Invalid bulk review finding id: {value}") from exc
+        # int() would turn 1.9 into 1 and "1_0" into 10: a different finding.
+        if not isinstance(value, int) and not (isinstance(value, str) and re.fullmatch(r"\s*[0-9]+\s*", value)):
+            raise ValueError(f"Invalid bulk review finding id: {value}")
+        finding_id = int(value)
         if finding_id <= 0:
             raise ValueError(f"Invalid bulk review finding id: {finding_id}")
         normalized.append(finding_id)
     if len(normalized) != len(set(normalized)):
         raise ValueError("Bulk review selection contains duplicate finding ids.")
     return normalized
+
+
+def _findings_by_id(result: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    findings: dict[int, dict[str, Any]] = {}
+    for item in result.get("findings", []):
+        finding_id = int(item["id"])
+        if finding_id in findings:
+            raise ValueError(f"Bulk review cannot identify its targets: finding id {finding_id} is not unique.")
+        findings[finding_id] = item
+    return findings
 
 
 def _plan_digest(plan_without_digest: dict[str, Any]) -> str:
@@ -86,9 +98,10 @@ def build_bulk_review_plan(
         raise ValueError("Bulk review requires explicit human-ownership acknowledgement.")
 
     target_status, reason = validate_disposition(target_status, reason)
+    require_storable_reason(reason)
     selected_ids = _normalize_ids(finding_ids)
 
-    findings = {int(item["id"]): item for item in result.get("findings", [])}
+    findings = _findings_by_id(result)
     if not findings:
         raise ValueError("Bulk review cannot target an audit result with no findings.")
     unknown = [finding_id for finding_id in selected_ids if finding_id not in findings]
@@ -189,7 +202,7 @@ def apply_bulk_review_plan(
         str(plan.get("target_status", "")), str(plan.get("reason", ""))
     )
 
-    findings = {int(item["id"]): item for item in result.get("findings", [])}
+    findings = _findings_by_id(result)
     if not findings:
         raise ValueError("Bulk review cannot apply to an audit result with no findings.")
     unknown = [finding_id for finding_id in target_ids if finding_id not in findings]

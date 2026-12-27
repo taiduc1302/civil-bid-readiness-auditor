@@ -6,6 +6,7 @@ import io
 import re
 import sys
 import threading
+import tracemalloc
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +26,8 @@ from review_timeline_ui import (
     TimelineBusyError,
     _TIMELINE_HEAVY_ADMISSION,
     _cell,
+    _finding_detail_table,
+    _read_delta_exports,
     _timeline_multipart_message,
     _timeline_request_guard,
 )
@@ -153,7 +156,42 @@ class ReviewTimelineUiTests(unittest.TestCase):
             payload=body,
         )
         message = _timeline_multipart_message(handler)
-        self.assertTrue(message.is_multipart())
+        self.assertEqual([content for _, content in message], [b"abc"])
+
+    def test_timeline_upload_memory_stays_close_to_the_request_size(self):
+        # Bytes that look like line ends and boundaries must come through unchanged.
+        payloads = [b"PK\r\n--\r\n\n\xff\x00" * 60_000 + end for end in (b"\r\n", b"--")]
+        body, headers = self.multipart([("a.zip", payloads[0]), ("b.zip", payloads[1])])
+        handler = self.parser_handler(content_type=headers["Content-Type"], content_length=str(len(body)), payload=body)
+        tracemalloc.start()
+        try:
+            uploads = _read_delta_exports(_timeline_multipart_message(handler))
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(uploads, [("a.zip", payloads[0]), ("b.zip", payloads[1])])
+        self.assertLess(peak, 3 * len(body))
+
+    def test_timeline_upload_without_a_closing_boundary_is_malformed(self):
+        body, headers = self.multipart([("a.zip", b"a"), ("b.zip", b"b")])
+        for damaged in (body.replace(b"--\r\n", b"\r\n"), body[: len(body) // 2], b"x" + body):
+            with self.subTest(size=len(damaged)):
+                handler = self.parser_handler(content_type=headers["Content-Type"], content_length=str(len(damaged)), payload=damaged)
+                with self.assertRaisesRegex(InputError, "malformed multipart form data"):
+                    _timeline_multipart_message(handler)
+
+    def test_finding_details_show_the_recommended_action(self):
+        table = _finding_detail_table({
+            "shown": 1, "changed_total": 1, "omitted": 0,
+            "rows": [{
+                "change_type": "EVIDENCE_CHANGED",
+                "evidence_fields_changed": ["recommended_action"],
+                "before": {"severity": "High", "recommended_action": "Confirm quantity."},
+                "after": {"severity": "High", "recommended_action": "Confirm unit."},
+            }],
+        })
+        self.assertIn("recommended_action=Confirm quantity.", table)
+        self.assertIn("recommended_action=Confirm unit.", table)
 
     def test_timeline_multipart_rejects_malformed_aggregate_envelopes_before_evidence_use(self):
         boundary = "----timeline-malformed-test"

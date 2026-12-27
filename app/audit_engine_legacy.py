@@ -9,12 +9,15 @@ import html
 import io
 import re
 import zipfile
+import zlib
 from collections import Counter, defaultdict
 from dataclasses import dataclass, asdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
+
+from csv_text import guard_csv_text
 
 
 REQUIRED_FIELDS = ("description", "quantity", "unit", "rate")
@@ -29,7 +32,7 @@ OPTIONAL_FIELDS = (
     "resource_code",
 )
 ALIASES = {
-    "description": ("description", "item", "item description", "bid item", "scope"),
+    "description": ("description", "item", "item description", "resource description", "bid item", "scope"),
     "quantity": ("quantity", "qty", "quantity total"),
     "unit": ("unit", "uom", "unit of measure"),
     "rate": ("rate", "unit rate", "price", "unit price"),
@@ -42,6 +45,10 @@ ALIASES = {
     "resource_type": ("resource type", "resource class", "cost type"),
     "resource_code": ("resource code", "resource id", "resource no", "resource number"),
 }
+# These often name an item number, so they stand for a description only without a better name.
+FALLBACK_DESCRIPTION_NAMES = ("item", "bid item", "scope")
+# The parser numbers the columns of a name that occurs more than once.
+REPEATED_COLUMN = re.compile(r" \(column \d+\)$")
 UOM_ALIASES = {
     "hr": "hr",
     "hrs": "hr",
@@ -52,6 +59,11 @@ UOM_ALIASES = {
     "ls": "ls",
     "lump sum": "ls",
     "lump-sum": "ls",
+    "lumpsum": "ls",
+    "lump": "ls",
+    "lsum": "ls",
+    "l.s.": "ls",
+    "ls.": "ls",
     "ton": "ton",
     "tons": "ton",
     "tonne": "tonne",
@@ -98,6 +110,13 @@ UOM_ALIASES = {
     "compacted cubic yard": "ccy",
     "compacted cubic yards": "ccy",
 }
+# The Review Delta verifier relies on these severities for older packages as well, so a rule
+# keeps its severity; a different one needs a new rule ID.
+RULE_SEVERITY = {
+    "R001": "Critical", "R002": "High", "R003": "High", "R004": "High", "R005": "High", "R006": "High",
+    "R007": "Medium", "R008": "Medium", "R009": "High", "R010": "High", "R011": "High", "R012": "High",
+    "R013": "Low", "R014": "Medium", "R015": "Medium", "R016": "High", "R017": "High",
+}
 SEVERITY_WEIGHT = {"Critical": 20, "High": 10, "Medium": 5, "Low": 2}
 NS_MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 NS_REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
@@ -107,6 +126,15 @@ MAX_XLSX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 MAX_XLSX_ENTRIES = 200
 HEADER_SCAN_ROWS = 20
 MIN_AUTO_HEADER_REQUIRED_MATCHES = 3
+DATE_LABEL = re.compile(r"\bdate\b", re.IGNORECASE)
+# The number formats of XLSX that show a date or a time without a format text in the file.
+DATE_FORMAT_IDS = {str(number) for number in (*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59))}
+# The rows of one sheet: worksheet row number and cell texts.
+SheetRows = list[tuple[int, list[str]]]
+
+
+class DateText(str):
+    """The number of a cell that Excel shows as a date or a time. Only a notice asks for it."""
 
 
 class InputError(ValueError):
@@ -135,6 +163,8 @@ def normalize_name(value: Any) -> str:
 
 def normalize_unit(value: Any) -> str:
     """Normalize conservative UOM spelling variants without converting measurement bases."""
+    if str(value or "").strip() == "L/S":  # only in capitals: L/s is litres per second
+        return "ls"
     unit = normalize_name(value)
     return UOM_ALIASES.get(unit, unit)
 
@@ -159,25 +189,67 @@ def number(value: Any, percent: bool = False) -> Decimal | None:
     return result
 
 
+def _fitting_columns(headers: list[str]) -> dict[str, list[str]]:
+    """The columns that fit each field; several mean that only a person can choose.
+
+    For a required field every accepted name counts. For an optional field the first
+    accepted name that is present counts, so it is unclear only if that name repeats.
+    """
+    names = [(header, normalize_name(REPEATED_COLUMN.sub("", str(header)))) for header in headers]
+    fitting: dict[str, list[str]] = {}
+    for field, aliases in ALIASES.items():
+        accepted = [alias for alias in aliases if any(name == alias for _, name in names)]
+        if field == "description":
+            accepted = [alias for alias in accepted if alias not in FALLBACK_DESCRIPTION_NAMES] or accepted
+        elif field not in REQUIRED_FIELDS:
+            accepted = accepted[:1]
+        if accepted:
+            fitting[field] = [header for header, name in names if name in accepted]
+    return fitting
+
+
 def column_map(headers: list[str]) -> dict[str, str]:
-    lookup = {normalize_name(header): header for header in headers if str(header).strip()}
-    mapped: dict[str, str] = {}
-    for field, names in ALIASES.items():
-        for candidate in names:
-            if candidate in lookup:
-                mapped[field] = lookup[candidate]
-                break
-    return mapped
+    """Fields that exactly one column fits; an unclear field is never filled by a weaker name."""
+    return {field: columns[0] for field, columns in _fitting_columns(headers).items() if len(columns) == 1}
+
+
+def unclear_columns(headers: list[str]) -> dict[str, list[str]]:
+    """Fields that several columns fit, with those columns."""
+    return {field: columns for field, columns in _fitting_columns(headers).items() if len(columns) > 1}
+
+
+def distinct_headers(values: list[str]) -> list[str]:
+    """Header names on one line; a name that occurs more than once carries its column number.
+
+    Rows are read by header name, so a second column of the same name would replace
+    the first without a word. ``column_map`` leaves such a field to the reviewer. A
+    browser returns a line break as CR LF, and the column would not be found again.
+    """
+    headers = [" ".join(value.split()) for value in values]
+    counts = Counter(normalize_name(header) for header in headers)
+    return [
+        f"{header} (column {position})" if header and counts[normalize_name(header)] > 1 else header
+        for position, header in enumerate(headers, start=1)
+    ]
+
+
+def header_is_recognized(headers: list[str]) -> bool:
+    """Enough of the required columns have a known name to take the row for the header."""
+    mapped = _fitting_columns(headers)
+    return sum(field in mapped for field in REQUIRED_FIELDS) >= MIN_AUTO_HEADER_REQUIRED_MATCHES
 
 
 def _detect_header_index(sparse_rows: list[tuple[int, list[str]]]) -> int:
     """Choose a likely table header while retaining first-row fallback for manual mapping."""
     scored: list[tuple[int, int, int, int]] = []
-    for index, (_, values) in enumerate(sparse_rows[:HEADER_SCAN_ROWS]):
+    for index, (row_number, values) in enumerate(sparse_rows):
+        # XLSX omits blank rows, so limit by worksheet row number, not by list position.
+        if row_number > HEADER_SCAN_ROWS:
+            break
         headers = [item.strip() for item in values]
         if not any(headers):
             continue
-        mapped = column_map(headers)
+        mapped = _fitting_columns(headers)
         required_matches = sum(field in mapped for field in REQUIRED_FIELDS)
         optional_matches = sum(field in mapped for field in OPTIONAL_FIELDS)
         scored.append((required_matches, optional_matches, -index, index))
@@ -187,6 +259,55 @@ def _detect_header_index(sparse_rows: list[tuple[int, list[str]]]) -> int:
     if best_required >= MIN_AUTO_HEADER_REQUIRED_MATCHES:
         return best_index
     return next((index for index, (_, values) in enumerate(sparse_rows) if any(item.strip() for item in values)), 0)
+
+
+def _records_below(sparse_rows: SheetRows, header_index: int) -> list[dict[str, str]]:
+    """The filled rows below the header, by column name; columns without a name are left out."""
+    headers = distinct_headers(sparse_rows[header_index][1])
+    rows: list[dict[str, str]] = []
+    for source_row, source in sparse_rows[header_index + 1:]:
+        record = {headers[i]: source[i].strip() if i < len(source) else "" for i in range(len(headers)) if headers[i]}
+        if any(record.values()):
+            record["__source_row"] = str(source_row)
+            rows.append(record)
+    return rows
+
+
+def detect_header_rows(source_rows: dict[str, SheetRows]) -> dict[str, int]:
+    """The worksheet row that is taken for the column names of each sheet."""
+    return {sheet: rows[_detect_header_index(rows)][0] for sheet, rows in source_rows.items() if rows}
+
+
+def rows_by_column(source_rows: dict[str, SheetRows], header_rows: dict[str, int]) -> dict[str, list[dict[str, str]]]:
+    """Read every sheet with the given header row; a sheet without a row below it is left out."""
+    sheets: dict[str, list[dict[str, str]]] = {}
+    for sheet, header_row in header_rows.items():
+        rows = source_rows[sheet]
+        index = _detect_header_index(rows)
+        if rows[index][0] != header_row:  # chosen by hand; a malformed file can repeat row numbers
+            index = next(index for index, (row_number, _) in enumerate(rows) if row_number == header_row)
+        if records := _records_below(rows, index):
+            sheets[sheet] = records
+    return sheets
+
+
+def _holds_number(values: list[str]) -> bool:
+    """A cell is a plain number, but neither shown as a date nor a day number after the word date."""
+    label = ""
+    for value in values:
+        amount = number(value)
+        if amount is not None and not isinstance(value, DateText) and not (DATE_LABEL.search(label) and 36526 <= amount <= 73050):
+            return True
+        label = value if value.strip() else label
+    return False
+
+
+def rows_not_audited(rows: SheetRows, header_row: int) -> list[tuple[int, list[str]]]:
+    """Rows with a number above the header, for a notice: worksheet row number and filled cells."""
+    return [
+        (row_number, [cell for value in values if (cell := " ".join(value.split()))])
+        for row_number, values in rows if row_number < header_row and _holds_number(values)
+    ]
 
 
 def parse_csv_bytes(data: bytes, name: str = "upload.csv") -> dict[str, list[dict[str, str]]]:
@@ -238,7 +359,26 @@ def _cell_text(cell: ET.Element, shared: list[str]) -> str:
     return text
 
 
-def parse_xlsx_bytes(data: bytes) -> dict[str, list[dict[str, str]]]:
+def _date_styles(book: zipfile.ZipFile) -> set[str]:
+    """The cell styles that show a date or a time; none if the file has no readable styles."""
+    try:
+        root = ET.fromstring(book.read("xl/styles.xml"))
+    except (KeyError, ET.ParseError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError):
+        return set()
+    formats = {item.get("numFmtId"): item.get("formatCode", "") for item in root.findall(f"{NS_MAIN}numFmts/{NS_MAIN}numFmt")}
+
+    def shows_date(format_id: str) -> bool:
+        if format_id not in formats:
+            return format_id in DATE_FORMAT_IDS
+        # Quoted, escaped and bracketed text is no date part, except elapsed time such as [h].
+        code = re.sub(r'"[^"]*"|\\.|[_*].|\[(?!(?:h+|m+|s+)\])[^\]]*\]', "", formats[format_id].casefold())
+        return re.search("[dmyhs]", code) is not None
+
+    return {str(index) for index, style in enumerate(root.findall(f"{NS_MAIN}cellXfs/{NS_MAIN}xf")) if shows_date(style.get("numFmtId", "0"))}
+
+
+def read_xlsx_rows(data: bytes) -> dict[str, SheetRows]:
+    """Read the cell texts of every sheet; one without cells has an empty list."""
     if not data.strip():
         raise InputError("The XLSX file is blank.")
     if len(data) > MAX_UPLOAD_BYTES:
@@ -261,7 +401,8 @@ def parse_xlsx_bytes(data: bytes) -> dict[str, list[dict[str, str]]]:
         rel_root = ET.fromstring(book.read("xl/_rels/workbook.xml.rels"))
         rels = {r.attrib.get("Id"): r.attrib.get("Target", "") for r in rel_root.findall(f"{NS_PKG}Relationship")}
         wb_root = ET.fromstring(book.read("xl/workbook.xml"))
-        sheets: dict[str, list[dict[str, str]]] = {}
+        dates = _date_styles(book)
+        source_rows: dict[str, SheetRows] = {}
         for sheet in wb_root.findall(f".//{NS_MAIN}sheet"):
             sheet_name = sheet.attrib.get("name", "Sheet")
             rid = sheet.attrib.get(f"{NS_REL}id")
@@ -269,36 +410,31 @@ def parse_xlsx_bytes(data: bytes) -> dict[str, list[dict[str, str]]]:
             target = target.lstrip("/")
             if not target.startswith("xl/"):
                 target = "xl/" + target
+            source_rows[sheet_name] = []
             if target not in names:
                 continue
             root = ET.fromstring(book.read(target))
-            sparse_rows: list[tuple[int, list[str]]] = []
+            sparse_rows: SheetRows = []
             for row in root.findall(f".//{NS_MAIN}sheetData/{NS_MAIN}row"):
                 values: list[str] = []
                 for cell in row.findall(f"{NS_MAIN}c"):
                     index = _column_index(cell.attrib.get("r", "A1"))
                     while len(values) <= index:
                         values.append("")
-                    values[index] = _cell_text(cell, shared)
+                    text = _cell_text(cell, shared)
+                    values[index] = DateText(text) if cell.get("s") in dates and cell.get("t", "n") == "n" else text
                 sparse_rows.append((int(row.attrib.get("r", "0")) or len(sparse_rows) + 1, values))
-            if not sparse_rows:
-                continue
-            header_index = _detect_header_index(sparse_rows)
-            headers = [item.strip() for item in sparse_rows[header_index][1]]
-            if not any(headers):
-                continue
-            rows: list[dict[str, str]] = []
-            for source_row, source in sparse_rows[header_index + 1:]:
-                record = {headers[i]: source[i].strip() if i < len(source) else "" for i in range(len(headers)) if headers[i]}
-                if any(record.values()):
-                    record["__source_row"] = str(source_row)
-                    rows.append(record)
-            if rows:
-                sheets[sheet_name] = rows
+            source_rows[sheet_name] = sparse_rows
     except (KeyError, ET.ParseError, zipfile.BadZipFile) as exc:
         raise InputError("XLSX has unsupported or malformed workbook XML.") from exc
     finally:
         book.close()
+    return source_rows
+
+
+def parse_xlsx_bytes(data: bytes) -> dict[str, list[dict[str, str]]]:
+    source_rows = read_xlsx_rows(data)
+    sheets = rows_by_column(source_rows, detect_header_rows(source_rows))
     if not sheets:
         raise InputError("XLSX has no readable sheet with a header and estimate rows.")
     return sheets
@@ -492,15 +628,11 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
 
 
 def findings_csv(result: dict[str, Any]) -> bytes:
-    def safe_cell(value: Any) -> Any:
-        text = str(value)
-        return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
-
     out = io.StringIO(newline="")
     fields = ["id", "severity", "rule_id", "sheet", "row", "field", "message", "evidence", "recommended_action"]
     writer = csv.DictWriter(out, fieldnames=fields)
     writer.writeheader()
-    writer.writerows([{field: safe_cell(finding[field]) for field in fields} for finding in result["findings"]])
+    writer.writerows([{field: guard_csv_text(finding[field]) for field in fields} for finding in result["findings"]])
     return out.getvalue().encode("utf-8")
 
 

@@ -58,6 +58,17 @@ def _header_map(headers: Iterable[str]) -> dict[str, str]:
     return mapped
 
 
+def _refuse_two_columns_for_one_field(headers: list[str]) -> None:
+    """Refuse a field that two columns claim; one of them would win without a word."""
+    for field, candidates in _OPERATIONAL_HEADERS.items():
+        names = {normalize_name(candidate) for candidate in candidates}
+        claims = [header for header in headers if normalize_name(header) in names]
+        if len(claims) > 1:
+            raise ValueError(
+                f"Operational reference CSV has more than one column for {field}: {', '.join(claims)}. Keep the one that applies."
+            )
+
+
 def parse_operational_reference_csv(data: bytes) -> tuple[list[dict[str, str]], tuple[str, ...]]:
     """Parse explicit Activity/Crew/Production reference evidence without inference.
 
@@ -75,14 +86,17 @@ def parse_operational_reference_csv(data: bytes) -> tuple[list[dict[str, str]], 
     except UnicodeDecodeError as exc:
         raise ValueError("Operational reference CSV must be UTF-8 encoded.") from exc
     try:
-        reader = csv.DictReader(io.StringIO(text))
+        reader = csv.DictReader(io.StringIO(text), strict=True)
         headers = [str(header or "").strip() for header in (reader.fieldnames or [])]
+        # Rows must be read under the same trimmed names that are matched below.
+        reader.fieldnames = headers
         mapped = _header_map(headers)
         if "activity_code" not in mapped:
             raise ValueError("Operational reference CSV is missing required Activity Code column.")
         available = tuple(field for field in ("crew_code", "production_rate") if field in mapped)
         if not available:
             raise ValueError("Operational reference CSV must include Crew Code and/or Production Rate.")
+        _refuse_two_columns_for_one_field(headers)
         rows: list[dict[str, str]] = []
         explicit_operational_value = False
         for source in reader:

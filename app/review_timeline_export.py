@@ -14,6 +14,8 @@ from typing import Any, Iterable
 
 from review_delta_export import _validate_comparison_result, verify_review_delta_export
 from review_timeline import MAX_TIMELINE_DELTAS, MIN_TIMELINE_DELTAS
+from strict_json import load_json_object
+from zip_safety import MEMBER_READ_ERRORS, is_directory_entry
 
 TIMELINE_EXPORT_FORMAT = "civil-estimate-review-timeline-export"
 TIMELINE_EXPORT_VERSION = 1
@@ -613,18 +615,12 @@ def _validate_member_name(name: str) -> None:
 def _read_member(book: zipfile.ZipFile, name: str) -> bytes:
     try:
         return book.read(name)
-    except (zipfile.BadZipFile, RuntimeError, KeyError, NotImplementedError, OSError) as exc:
+    except MEMBER_READ_ERRORS as exc:
         raise ValueError(f"Review Timeline export member could not be read safely: {name}") from exc
 
 
 def _read_json(book: zipfile.ZipFile, name: str) -> dict[str, Any]:
-    try:
-        value = json.loads(_read_member(book, name).decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError(f"Review Timeline export contains invalid {name}.") from exc
-    if not isinstance(value, dict):
-        raise ValueError(f"Review Timeline export {name} must contain a JSON object.")
-    return value
+    return load_json_object(_read_member(book, name), f"Review Timeline export {name}")
 
 
 def verify_review_timeline_export(data: bytes) -> dict[str, Any]:
@@ -643,7 +639,7 @@ def verify_review_timeline_export(data: bytes) -> dict[str, Any]:
         names: list[str] = []
         total_uncompressed = 0
         for info in infos:
-            if info.is_dir():
+            if is_directory_entry(info):
                 raise ValueError("Review Timeline export contains a directory entry.")
             _validate_member_name(info.filename)
             if info.flag_bits & 0x1:

@@ -11,6 +11,15 @@ from collections import Counter
 from pathlib import PurePosixPath
 from typing import Any, Iterable
 
+from archived_review import ARCHIVED_REVIEW_SESSION_MODE, UNSPECIFIED_SESSION_MODE
+from audit_engine import RULE_SEVERITY, SEVERITY_WEIGHT, normalize_name
+from csv_text import guard_csv_text
+from finding_review import validate_disposition
+from reference_validation import REFERENCE_STATUSES
+from review_delta import classify_finding_change, classify_metadata_change, classify_reference_change
+from strict_json import load_json_object
+from zip_safety import MEMBER_READ_ERRORS, is_directory_entry
+
 DELTA_EXPORT_FORMAT = "civil-estimate-review-delta-export"
 DELTA_EXPORT_VERSION = 1
 DELTA_EXPORT_INTEGRITY_FORMAT = "civil-estimate-review-delta-export-integrity"
@@ -35,6 +44,41 @@ _FINDING_CHANGE_TYPES = (
 )
 _REFERENCE_CHANGE_TYPES = ("UNCHANGED", "CHANGED", "ADDED", "REMOVED")
 _METADATA_CHANGE_TYPES = ("UNCHANGED", "CHANGED", "ADDED", "REMOVED")
+_COMPARISON_FIELDS = {
+    "comparison_format", "comparison_version", "earlier", "later", "same_source_filename", "same_package_sha256",
+    "finding_counts", "finding_changes", "reference_counts", "reference_changes",
+    "reference_metadata_counts", "reference_metadata_changes",
+    "session_created", "re_audit_performed", "correctness_inferred", "readiness_inferred", "heavybid_import_validated",
+}
+# Exact v1 row schemas: field name -> required JSON type.
+_LINEAGE_SCHEMA = {
+    "package_filename": str, "package_sha256": str, "package_format": str, "package_version": int,
+    "integrity_version": int, "source_session_mode": str, "source_filename": str, "rows_reviewed": int,
+}
+_FINDING_SCHEMA = {
+    "id": int, "severity": str, "rule_id": str, "sheet": str, "row": int, "field": str,
+    "message": str, "evidence": str, "recommended_action": str,
+}
+_REVIEW_SCHEMA = {"status": str, "reason": str}
+_REFERENCE_SCHEMA = {
+    "sheet": str, "source_row": str, "reference_type": str, "status": str, "code": str,
+    "reference_code": str, "reference_unit": str, "message": str,
+}
+_METADATA_SCHEMA = {
+    "role": str, "filename": str, "revision": str, "size_bytes": int, "sha256": str, "authority_status": str,
+}
+# Fields that hold one of a few values; the review-package verifier refuses any other too.
+_KNOWN_VALUES = {
+    "severity": tuple(SEVERITY_WEIGHT),
+    "rule_id": tuple(RULE_SEVERITY),
+    "status": REFERENCE_STATUSES,
+    "reference_type": ("activity", "resource"),
+    "authority_status": ("NOT_ESTABLISHED_BY_APP",),
+}
+_LOWEST_NUMBERS = {"id": 1, "row": 0, "size_bytes": 0}
+_TEXT_FORMS = {"sha256": r"[0-9a-f]{64}", "source_row": r"[1-9][0-9]*"}
+_FINDING_ANCHOR_FIELDS = ("sheet", "row", "rule_id", "field")
+_REFERENCE_ANCHOR_FIELDS = ("reference_type", "sheet", "source_row", "code")
 MAX_DELTA_EXPORT_BYTES = 50 * 1024 * 1024
 MAX_DELTA_MEMBER_BYTES = 25 * 1024 * 1024
 MAX_DELTA_TOTAL_UNCOMPRESSED_BYTES = 75 * 1024 * 1024
@@ -277,10 +321,199 @@ def _validate_unique_anchors(result: dict[str, Any]) -> None:
             raise ValueError("Review Delta comparison metadata fields_changed must be a list of strings.")
 
 
+def _require_fields(value: Any, fields: Iterable[str], label: str) -> None:
+    if not isinstance(value, dict) or set(value) != set(fields):
+        raise ValueError(f"Review Delta comparison {label} has unsupported or missing fields.")
+
+
+def _require_schema(value: Any, schema: dict[str, type], label: str) -> None:
+    _require_fields(value, schema, label)
+    for field, kind in schema.items():
+        # type() rather than isinstance(): JSON true must not pass as the integer 1.
+        if type(value[field]) is not kind:
+            raise ValueError(f"Review Delta comparison {label} field has the wrong type: {field}")
+
+
+def _validate_lineage(result: dict[str, Any]) -> None:
+    for side in ("earlier", "later"):
+        lineage = result[side]
+        _require_schema(lineage, _LINEAGE_SCHEMA, f"{side} lineage")
+        if not re.fullmatch(r"[0-9a-f]{64}", lineage["package_sha256"]):
+            raise ValueError(f"Review Delta comparison {side} package_sha256 is invalid.")
+        for field, expected in (
+            ("package_format", "civil-estimate-review-package"), ("package_version", 1), ("integrity_version", 1),
+        ):
+            if lineage[field] != expected:
+                raise ValueError(f"Review Delta comparison {side} {field} is unsupported.")
+        if lineage["source_session_mode"] not in (UNSPECIFIED_SESSION_MODE, ARCHIVED_REVIEW_SESSION_MODE):
+            raise ValueError(f"Review Delta comparison {side} lineage has an unsupported source_session_mode.")
+        if lineage["rows_reviewed"] < 0:
+            raise ValueError(f"Review Delta comparison {side} rows_reviewed must be a nonnegative integer.")
+    for flag, field in (("same_source_filename", "source_filename"), ("same_package_sha256", "package_sha256")):
+        if result[flag] is not (result["earlier"][field] == result["later"][field]):
+            raise ValueError(f"Review Delta comparison {flag} does not match the package lineage.")
+
+
+def _validate_row_evidence(
+    item: dict[str, Any], schema: dict[str, type], anchor: dict[str, Any], label: str
+) -> None:
+    if item["before"] is None and item["after"] is None:
+        raise ValueError(f"Review Delta comparison {label} row has no before/after evidence.")
+    for side in ("before", "after"):
+        if item[side] is None:
+            continue
+        _require_schema(item[side], schema, f"{label} {side} evidence")
+        for field in schema:
+            value = item[side][field]
+            if (
+                (field in _KNOWN_VALUES and value not in _KNOWN_VALUES[field])
+                or (field in _LOWEST_NUMBERS and value < _LOWEST_NUMBERS[field])
+                or (field in _TEXT_FORMS and not re.fullmatch(_TEXT_FORMS[field], value))
+            ):
+                raise ValueError(f"Review Delta comparison {label} {side} evidence has an unsupported {field}: {value!r}")
+        if any(item[side][field] != value for field, value in anchor.items()):
+            raise ValueError(f"Review Delta comparison {label} {side} evidence does not belong to its anchor.")
+
+
+def _require_review_state(review: dict[str, str], label: str) -> None:
+    """Accept only what a reviewer can enter in the app: a known status, and a reason when suppressed."""
+    try:
+        status, _ = validate_disposition(review["status"], review["reason"])
+    except ValueError as exc:
+        raise ValueError(f"Review Delta comparison {label} is invalid. {exc}") from exc
+    if status != review["status"]:
+        raise ValueError(f"Review Delta comparison {label} is invalid. Unsupported review status: {review['status']!r}")
+
+
+def _require_reference_values(check: dict[str, str], label: str) -> None:
+    """A match and a unit mismatch name the checked code; the other statuses name no code and no unit."""
+    listed = check["status"] in ("MATCH", "UNIT_MISMATCH")
+    expected = normalize_name(check["code"]) if listed else ""
+    if (
+        normalize_name(check["reference_code"]) != expected
+        or (listed and not expected)
+        or (check["reference_unit"] and not listed)
+        or (check["status"] == "UNIT_MISMATCH" and not check["reference_unit"])
+    ):
+        raise ValueError(f"Review Delta comparison {label} has a reference code or unit that does not fit its status.")
+
+
+def _validate_change_rows(result: dict[str, Any]) -> None:
+    """Derive every change type and changed-field list again from the archived evidence.
+
+    Field lists are compared as sets because the Timeline export stores them sorted.
+    """
+    def require_derived(item: dict[str, Any], derived: tuple[Any, ...], keys: tuple[str, ...], label: str) -> None:
+        if item["change_type"] != derived[0] or any(
+            sorted(item[key]) != sorted(expected) for key, expected in zip(keys, derived[1:])
+        ):
+            raise ValueError(
+                f"Review Delta comparison {label} classification does not match its before/after evidence."
+            )
+
+    for item in result["finding_changes"]:
+        _require_fields(item, (
+            "change_type", "anchor", "evidence_fields_changed", "review_fields_changed",
+            "before", "after", "before_review", "after_review",
+        ), "finding row")
+        _require_fields(item["anchor"], _FINDING_ANCHOR_FIELDS, "finding anchor")
+        _validate_row_evidence(item, _FINDING_SCHEMA, item["anchor"], "finding")
+        for side in ("before", "after"):
+            if item[side] is None:
+                if item[f"{side}_review"] is not None:
+                    raise ValueError(f"Review Delta comparison finding {side}_review has no matching finding.")
+            else:
+                rule_id, severity = item[side]["rule_id"], item[side]["severity"]
+                if severity != RULE_SEVERITY[rule_id]:
+                    raise ValueError(f"Review Delta comparison finding {side} evidence has a severity that {rule_id} never has: {severity}")
+                _require_schema(item[f"{side}_review"], _REVIEW_SCHEMA, f"finding {side}_review")
+                _require_review_state(item[f"{side}_review"], f"finding {side}_review")
+        require_derived(
+            item,
+            classify_finding_change(item["before"], item["after"], item["before_review"], item["after_review"]),
+            ("evidence_fields_changed", "review_fields_changed"),
+            "finding",
+        )
+
+    for item in result["reference_changes"]:
+        _require_fields(item, ("change_type", "anchor", "fields_changed", "before", "after"), "reference row")
+        _require_fields(item["anchor"], _REFERENCE_ANCHOR_FIELDS, "reference anchor")
+        _validate_row_evidence(item, _REFERENCE_SCHEMA, item["anchor"], "reference")
+        for side in ("before", "after"):
+            if item[side] is not None:
+                _require_reference_values(item[side], f"reference {side} evidence")
+        require_derived(item, classify_reference_change(item["before"], item["after"]), ("fields_changed",), "reference")
+
+    for item in result["reference_metadata_changes"]:
+        _require_fields(item, ("change_type", "role", "fields_changed", "before", "after"), "metadata row")
+        _validate_row_evidence(item, _METADATA_SCHEMA, {"role": item["role"]}, "metadata")
+        require_derived(item, classify_metadata_change(item["before"], item["after"]), ("fields_changed",), "metadata")
+
+
+def _validate_same_package(result: dict[str, Any]) -> None:
+    """One package cannot differ from itself; only the name of its file may."""
+    if not result["same_package_sha256"]:
+        return
+    lineages = [{**result[side], "package_filename": ""} for side in ("earlier", "later")]
+    rows = [*result["finding_changes"], *result["reference_changes"], *result["reference_metadata_changes"]]
+    if lineages[0] != lineages[1] or any(
+        item["before"] != item["after"] or item.get("before_review") != item.get("after_review") for item in rows
+    ):
+        raise ValueError("Review Delta comparison reports a change although both sides are the same package.")
+
+
+def _validate_numbering(result: dict[str, Any]) -> None:
+    """An audit numbers its findings from 1 without a gap and reviews every row that its evidence names."""
+    for side, package in (("before", "earlier"), ("after", "later")):
+        findings = [item[side] for item in result["finding_changes"] if item[side] is not None]
+        if sorted(finding["id"] for finding in findings) != list(range(1, len(findings) + 1)):
+            raise ValueError(f"Review Delta comparison {package} finding IDs are not the numbers from 1 to {len(findings)}.")
+        rows = {(finding["sheet"], finding["row"]) for finding in findings if finding["row"]}
+        # Every reviewed row gives one check per reference role.
+        checks = Counter(item[side]["reference_type"] for item in result["reference_changes"] if item[side] is not None)
+        if result[package]["rows_reviewed"] < max(1, len(rows), *checks.values()):
+            raise ValueError(f"Review Delta comparison {package} rows_reviewed is too low: an audit reviews at least one row, and every row that its evidence names.")
+
+
+def _validate_reference_files(result: dict[str, Any]) -> None:
+    """One reference file has one size and says one thing about a code, in every row and on both sides."""
+    sizes: dict[str, int] = {}
+    files: dict[tuple[str, str], str] = {}
+    for item in result["reference_metadata_changes"]:
+        for side in ("before", "after"):
+            if item[side] is None:
+                continue
+            sha256, size = item[side]["sha256"], item[side]["size_bytes"]
+            files[item["role"], side] = sha256
+            if sizes.setdefault(sha256, size) != size:
+                raise ValueError("Review Delta comparison gives the same reference file two sizes.")
+
+    said: dict[tuple[str, ...], str] = {}
+    for item in result["reference_changes"]:
+        for side in ("before", "after"):
+            check = item[side]
+            if check is None or check["status"] == "NOT_CHECKED":
+                continue
+            # Earlier versions lost an apostrophe before a formula sign: '-5 and -5 look alike in their packages.
+            if guard_csv_text(check["code"]) != check["code"]:
+                continue
+            role = check["reference_type"]
+            # Without metadata the file is unknown, and only checks of one side can be compared.
+            code = (role, files.get((role, side), side), normalize_name(check["code"]))
+            # They also read a unit column with spaces around its name as blank.
+            unit = check["reference_unit"].lstrip("'")
+            for field, answer in (("code", check["reference_code"]), ("unit", unit)):
+                if (answer or field == "code") and said.setdefault((*code, field), answer) != answer:
+                    raise ValueError(
+                        f"Review Delta comparison lets the same reference file say two things about code {check['code']!r}."
+                    )
+
+
 def _validate_comparison_result(result: dict[str, Any]) -> None:
     version = result.get("comparison_version")
     if result.get("comparison_format") != "civil-estimate-review-delta" or version != 1 or isinstance(version, bool):
         raise ValueError("Unsupported Review Delta comparison result.")
+    _require_fields(result, _COMPARISON_FIELDS, "result")
     for field in ("earlier", "later", "finding_counts", "reference_counts", "reference_metadata_counts"):
         if not isinstance(result.get(field), dict):
             raise ValueError(f"Review Delta comparison field must be an object: {field}")
@@ -299,12 +532,21 @@ def _validate_comparison_result(result: dict[str, Any]) -> None:
     finding_counts = _counter(result["finding_changes"], _FINDING_CHANGE_TYPES, "finding")
     reference_counts = _counter(result["reference_changes"], _REFERENCE_CHANGE_TYPES, "reference")
     metadata_counts = _counter(result["reference_metadata_changes"], _METADATA_CHANGE_TYPES, "reference metadata")
+    for field in ("finding_counts", "reference_counts", "reference_metadata_counts"):
+        # bool is a subclass of int, and True would equal a recomputed count of 1.
+        if any(type(value) is not int for value in result[field].values()):
+            raise ValueError(f"Review Delta comparison {field} must contain integers only.")
     if result["finding_counts"] != finding_counts:
         raise ValueError("Review Delta comparison finding_counts do not match finding change rows.")
     if result["reference_counts"] != reference_counts:
         raise ValueError("Review Delta comparison reference_counts do not match reference change rows.")
     if result["reference_metadata_counts"] != metadata_counts:
         raise ValueError("Review Delta comparison reference_metadata_counts do not match metadata change rows.")
+    _validate_lineage(result)
+    _validate_change_rows(result)
+    _validate_same_package(result)
+    _validate_numbering(result)
+    _validate_reference_files(result)
 
 
 def _write_member(book: zipfile.ZipFile, name: str, data: bytes) -> None:
@@ -312,6 +554,15 @@ def _write_member(book: zipfile.ZipFile, name: str, data: bytes) -> None:
     info.compress_type = zipfile.ZIP_DEFLATED
     info.external_attr = 0o644 << 16
     book.writestr(info, data)
+
+
+def _enforce_export_limits(members: dict[str, bytes]) -> None:
+    """Refuse a bundle that verify_review_delta_export would reject for its size."""
+    for name, data in sorted(members.items()):
+        if len(data) > MAX_DELTA_MEMBER_BYTES:
+            raise ValueError(f"Review Delta evidence cannot be exported: member {name} exceeds the 25 MB verification limit.")
+    if sum(len(data) for data in members.values()) > MAX_DELTA_TOTAL_UNCOMPRESSED_BYTES:
+        raise ValueError("Review Delta evidence cannot be exported: it exceeds the 75 MB uncompressed verification limit.")
 
 
 def build_review_delta_export(result: dict[str, Any]) -> tuple[bytes, str]:
@@ -326,11 +577,14 @@ def build_review_delta_export(result: dict[str, Any]) -> tuple[bytes, str]:
         "README.txt": _readme_bytes(),
     }
     members["integrity.json"] = _json_bytes(delta_export_integrity(members))
+    _enforce_export_limits(members)
 
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as book:
         for name in sorted(members):
             _write_member(book, name, members[name])
+    if output.tell() > MAX_DELTA_EXPORT_BYTES:
+        raise ValueError("Review Delta evidence cannot be exported: it exceeds the 50 MB verification limit.")
     return output.getvalue(), "review_delta_evidence_v1.zip"
 
 
@@ -345,18 +599,12 @@ def _validate_member_name(name: str) -> None:
 def _read_member(book: zipfile.ZipFile, name: str) -> bytes:
     try:
         return book.read(name)
-    except (zipfile.BadZipFile, RuntimeError, KeyError, NotImplementedError, OSError) as exc:
+    except MEMBER_READ_ERRORS as exc:
         raise ValueError(f"Review Delta export member could not be read safely: {name}") from exc
 
 
 def _read_json(book: zipfile.ZipFile, name: str) -> dict[str, Any]:
-    try:
-        value = json.loads(_read_member(book, name).decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError(f"Review Delta export contains invalid {name}.") from exc
-    if not isinstance(value, dict):
-        raise ValueError(f"Review Delta export {name} must contain a JSON object.")
-    return value
+    return load_json_object(_read_member(book, name), f"Review Delta export {name}")
 
 
 def verify_review_delta_export(data: bytes, *, include_canonical: bool = False) -> dict[str, Any]:
@@ -379,7 +627,7 @@ def verify_review_delta_export(data: bytes, *, include_canonical: bool = False) 
     with book:
         infos = book.infolist()
         for info in infos:
-            if info.is_dir():
+            if is_directory_entry(info):
                 raise ValueError(f"Review Delta export contains unsupported directory entry: {info.filename}")
             _validate_member_name(info.filename)
         names = [info.filename for info in infos]
@@ -414,9 +662,11 @@ def verify_review_delta_export(data: bytes, *, include_canonical: bool = False) 
         actual_names = member_set - {"integrity.json"}
         if set(expected) != actual_names:
             raise ValueError("Review Delta export integrity member list does not match archive contents.")
+        if _json_bytes({**integrity, "members": {}}) != _json_bytes(delta_export_integrity({})):
+            raise ValueError("Review Delta export integrity metadata has unsupported fields or value types.")
         for name in sorted(actual_names):
             entry = expected.get(name)
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or set(entry) != {"size_bytes", "sha256"}:
                 raise ValueError(f"Review Delta export integrity entry is invalid: {name}")
             expected_sha = str(entry.get("sha256", ""))
             expected_size = entry.get("size_bytes")
@@ -436,7 +686,8 @@ def verify_review_delta_export(data: bytes, *, include_canonical: bool = False) 
         if manifest.get("export_format") != DELTA_EXPORT_FORMAT or manifest.get("export_version") != DELTA_EXPORT_VERSION:
             raise ValueError("Review Delta export manifest identity is unsupported.")
         expected_manifest = delta_export_manifest(comparison)
-        if manifest != expected_manifest:
+        # Compare the JSON text: in Python true == 1, in the archived contract it is not.
+        if _json_bytes(manifest) != _json_bytes(expected_manifest):
             raise ValueError("Review Delta export manifest does not match the full comparison evidence.")
 
         try:

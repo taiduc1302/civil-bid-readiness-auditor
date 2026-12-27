@@ -58,9 +58,14 @@ class HierarchicalProfileTests(unittest.TestCase):
         self.assertIn("2500", outliers[0]["evidence"])
 
     def test_bcy_and_lcy_remain_separate(self):
-        result = self.fixture_result()
-        unit_findings = [finding for finding in result["findings"] if finding["rule_id"] == "R010"]
-        self.assertFalse(any("bcy" in finding["evidence"] and "lcy" in finding["evidence"] for finding in unit_findings))
+        # Same description and context, so only the unit basis can cause R010.
+        def unit_findings(first, second):
+            row = {"Description": "Common excavation", "Activity Code": "EXC", "Quantity": "10", "Rate": "5"}
+            result = audit({"Rows": [{**row, "Unit": first}, {**row, "Unit": second}]})
+            return [finding["evidence"] for finding in result["findings"] if finding["rule_id"] == "R010"]
+
+        self.assertEqual(unit_findings("BCY", "LCY"), ["bcy, lcy"] * 2)
+        self.assertEqual(unit_findings("BCY", "bcy"), [])
 
     def test_fixture_reports_review_metrics(self):
         result = self.fixture_result()

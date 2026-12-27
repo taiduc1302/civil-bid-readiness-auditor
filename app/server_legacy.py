@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import secrets
+import socket
 import time
 from collections import Counter
 from email import policy
@@ -9,11 +10,12 @@ from email.parser import BytesParser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Iterable
 from urllib.parse import parse_qs, quote, urlparse
 
-from audit_engine import InputError, OPTIONAL_FIELDS, REQUIRED_FIELDS, audit, column_map, findings_csv, management_summary_html, parse_upload
+from audit_engine import FALLBACK_DESCRIPTION_NAMES, InputError, OPTIONAL_FIELDS, REQUIRED_FIELDS, audit, column_map, findings_csv, header_is_recognized, management_summary_html, normalize_name, parse_upload, parse_with_source_rows, rows_not_audited, unclear_columns
 from finding_review import REVIEW_STATUSES, default_dispositions, findings_review_csv, review_metrics, set_disposition
-from heavybid_adapter import PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT, detect_heavybid_style_export, map_heavybid_style_headers
+from heavybid_adapter import PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT, ambiguous_required_fields, detect_heavybid_style_export, map_heavybid_style_headers, signature_columns
 from reference_validation import REFERENCE_STATUSES, build_reference_index, canonicalize_export_rows, parse_reference_csv, reference_results_csv, validate_export_rows
 from session_state import expire_sessions as _expire_session_registry, register_session as _register_session, session_scope as _session_scope
 
@@ -22,6 +24,7 @@ PORT = 8765
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / "samples" / "synthetic_civil_estimate.csv"
 SESSION_TTL_SECONDS = 30 * 60
+UNREAD_UPLOAD_SECONDS = 5
 SESSIONS: dict[str, dict] = {}
 
 STYLE = """
@@ -35,7 +38,12 @@ def expire_sessions() -> None:
 
 
 def store_session(token: str, session: dict) -> dict:
-    """Register a new local session with created + last-access timestamps."""
+    """Register a new local session with created + last-access timestamps.
+
+    Idle sessions are removed here too, so that a client that only ever opens new
+    sessions cannot make process memory grow without limit.
+    """
+    expire_sessions()
     return _register_session(SESSIONS, token, session)
 
 
@@ -96,32 +104,142 @@ def read_uploaded_file(handler: BaseHTTPRequestHandler) -> tuple[str, bytes]:
     return uploads["estimate"]
 
 
+def _fields_to_choose(headers: list[str]) -> dict[str, list[str]]:
+    """Fields that several columns fit and that keep the sheet out until the reviewer has chosen."""
+    required = {field: names for field, names in unclear_columns(headers).items() if field in REQUIRED_FIELDS}
+    return {**ambiguous_required_fields(headers), **required}
+
+
 def detected_mapping(headers: list[str]) -> tuple[dict[str, str], str | None]:
-    generic = column_map(headers)
-    if not detect_heavybid_style_export(headers):
-        return generic, None
-    merged = dict(generic)
-    merged.update(map_heavybid_style_headers(headers))
-    return merged, PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT
+    merged = column_map(headers)
+    if signature_columns(headers):
+        merged.update(map_heavybid_style_headers(headers))
+    to_choose = _fields_to_choose(headers)
+    # Everything else is preselected; choosing one of these would be a guess.
+    left_open = {**unclear_columns(headers), **to_choose}
+    recognized = detect_heavybid_style_export(headers) and not to_choose
+    return (
+        {field: header for field, header in merged.items() if field not in left_open},
+        PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT if recognized else None,
+    )
 
 
-def mapping_page(token: str, session: dict) -> bytes:
+def _headers(rows: list[dict[str, str]]) -> list[str]:
+    return [header for header in rows[0] if not header.startswith("__")]
+
+
+def _left_to_choose(headers: list[str], mapping: dict[str, str]) -> dict[str, list[str]]:
+    """The fields of ``_fields_to_choose`` that the mapping leaves open."""
+    return {field: names for field, names in _fields_to_choose(headers).items() if not mapping.get(field)}
+
+
+def _is_mapped(headers: list[str], mapping: dict[str, str]) -> bool:
+    """Every required field has a column, and nothing is left for the reviewer to choose."""
+    return all(mapping.get(field) for field in REQUIRED_FIELDS) and not _left_to_choose(headers, mapping)
+
+
+def _unclear_columns_note(headers: list[str], mapping: dict[str, str]) -> str:
+    """Name the columns that are left for the reviewer to choose."""
+    note = ""
+    unclear = _left_to_choose(headers, mapping)
+    if unclear:
+        fields = "; ".join(f"{field}: {', '.join(names)}" for field, names in unclear.items())
+        note = f"<div class='notice'><strong>Your choice is needed.</strong> More than one column fits a field, so none was preselected and the sheet is not included yet. {html.escape(fields)}. Map the one that applies, then include the sheet.</div>"
+    named = {header for names in unclear.values() for header in names}
+    left_open = {header for field, names in unclear_columns(headers).items() if not mapping.get(field) for header in names}
+    repeated = [header for header in headers if header in left_open - named]
+    if repeated:
+        note += f"<div class='notice'><strong>Your choice is needed.</strong> These column names occur more than once and were not preselected: {html.escape(', '.join(repeated))}. Map the one that applies.</div>"
+    return note
+
+
+def estimate_session(filename: str, data: bytes) -> dict:
+    """A new session for the mapping page, with the raw rows to name what is not audited."""
+    sheets, source_rows, header_rows = parse_with_source_rows(filename, data)
+    return {"filename": filename, "sheets": sheets, "source_rows": source_rows, "header_rows": header_rows}
+
+
+def _row_text(cells: list[str]) -> str:
+    text = " | ".join(cells)
+    return text if len(text) <= 120 else text[:119] + "…"
+
+
+def _rows_not_audited_note(session: dict, sheet: str) -> str:
+    """Name the rows above the header that may belong to the estimate."""
+    rows = session.get("source_rows", {}).get(sheet)
+    found = rows_not_audited(rows, session["header_rows"][sheet]) if rows else []
+    if not found:
+        return ""
+    shown = "; ".join(f"Row {row}: {_row_text(cells)}" for row, cells in found[:5])
+    more = f"; also row{'s' if len(found) > 6 else ''} {', '.join(str(row) for row, _ in found[5:])}" if len(found) > 5 else ""
+    return f"<div class='notice'><strong>Rows above the column names are not audited.</strong> The column names come from row {session['header_rows'][sheet]}. Check that these rows above it are no estimate rows: {html.escape(shown + more)}.</div>"
+
+
+def _left_out_sheets(session: dict) -> str:
+    """Name every sheet of the file that gives no estimate rows."""
+    left_out = {sheet: rows for sheet, rows in session.get("source_rows", {}).items() if sheet not in session["sheets"]}
+    blocks, empty = [], []
+    for sheet, rows in left_out.items():
+        row = session["header_rows"].get(sheet)
+        names = next(([cell for value in values if (cell := " ".join(value.split()))] for number, values in rows if number == row), [])
+        if not names:
+            empty.append(sheet)
+            continue
+        blocks.append(f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2><div class='notice'><strong>This sheet is left out.</strong> Row {row} was taken for the column names, and no filled row stands below it in these columns: {html.escape(', '.join(names))}.</div>{_rows_not_audited_note(session, sheet)}</section>")
+    if empty:
+        blocks.append(f"<section class='card'><p>No text or number was found in these sheets, so they are left out: {html.escape(', '.join(empty))}.</p></section>")
+    return "".join(blocks)
+
+
+def _header_note(session: dict, sheet: str, headers: list[str]) -> str:
+    """Say that the column names may come from a wrong row, and what helps then."""
+    if header_is_recognized(headers):
+        return ""
+    return f"<div class='notice'><strong>Check the column names.</strong> Fewer than three of the required columns have a name that this tool knows, so the first filled row, row {session.get('header_rows', {}).get(sheet, 1)}, was taken for the column names: {html.escape(', '.join(headers))}. If these are not the column names, delete the rows above the header in a copy of the file and upload the copy. A sheet without an estimate, such as a cover page, can stay out.</div>"
+
+
+def _sheet_without_a_tick(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str, str]]) -> dict[str, list[dict[str, str]]]:
+    """Select the only sheet of a workbook although its include box is not ticked.
+
+    With several sheets the boxes decide. A field that several columns fit needs the
+    reviewer as well: the mapping page says that such a sheet is not included yet.
+    """
+    mapped = [sheet for sheet, rows in sheets.items() if _is_mapped(_headers(rows), mappings[sheet])]
+    if len(sheets) == 1 and mapped:
+        return dict(sheets)
+    if mapped:
+        # The mapping page that shows this message ticks these sheets.
+        raise InputError(f"Select at least one sheet: none was ticked. Ticked now, because all required fields are mapped: {', '.join(mapped)}. Check the boxes, then run the audit again.")
+    still_open = "; ".join(
+        f"sheet {sheet}, {field}: {', '.join(names)}"
+        for sheet, rows in sheets.items() for field, names in _left_to_choose(_headers(rows), mappings[sheet]).items()
+    )
+    todo = f"More than one column fits a field, and none was chosen: {still_open}. Map the one that applies" if still_open else "Map its fields marked *"
+    raise InputError(f"Select at least one sheet with all required mappings. {todo}, then tick 'Include this sheet in the audit'.")
+
+
+def mapping_page(token: str, session: dict, message: str = "", submitted: dict[str, dict[str, str]] | None = None, ticked: Iterable[str] = ()) -> bytes:
+    """Ask for the column mapping; after a refused audit with its message, mappings and ticks."""
+    alert = f"<div class='error'>{html.escape(message)}</div>" if message else ""
     blocks: list[str] = []
     for sheet, rows in session["sheets"].items():
-        headers = [header for header in rows[0] if not header.startswith("__")]
+        headers = _headers(rows)
         detected, profile = detected_mapping(headers)
+        mapping = detected if submitted is None else submitted[sheet]
         selects: list[str] = []
         for field in (*REQUIRED_FIELDS, *OPTIONAL_FIELDS):
             options = ["<option value=''>— not mapped —</option>"]
-            options += [f"<option value='{html.escape(header, quote=True)}'{' selected' if detected.get(field) == header else ''}>{html.escape(header)}</option>" for header in headers]
+            options += [f"<option value='{html.escape(header, quote=True)}'{' selected' if mapping.get(field) == header else ''}>{html.escape(header)}</option>" for header in headers]
             selects.append(f"<label>{html.escape(field)}{' *' if field in REQUIRED_FIELDS else ''}<br><select name='map__{quote(sheet, safe='')}__{field}'>{''.join(options)}</select></label>")
         sample_rows = rows[:3]
         preview_head = "".join(f"<th>{html.escape(header)}</th>" for header in headers)
         preview_rows = "".join("<tr>" + "".join(f"<td>{html.escape(row.get(header, ''))}</td>" for header in headers) + "</tr>" for row in sample_rows)
-        include = " checked" if all(detected.get(field) for field in REQUIRED_FIELDS) else ""
+        include = " checked" if (sheet in ticked if ticked else _is_mapped(headers, mapping)) else ""
         profile_note = "<div class='notice'><strong>Structured resource-export profile recognized.</strong> HeavyBid-style header mapping was preselected using exact supported aliases only. Review or override every mapping before audit.</div>" if profile else ""
-        blocks.append(f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2>{profile_note}<p><label><input type='checkbox' name='include__{quote(sheet, safe='')}' value='1'{include}> Include this sheet in the audit</label></p><p>Map fields marked * for each included sheet. Sheets such as cover pages can remain excluded. Detected columns are preselected and remain editable.</p><div style='display:flex;gap:1rem;flex-wrap:wrap'>{''.join(selects)}</div><h3>Preview (first {len(sample_rows)} rows)</h3><div style='overflow:auto'><table><thead><tr>{preview_head}</tr></thead><tbody>{preview_rows}</tbody></table></div></section>")
-    return page("Map columns", f"<form action='/audit' method='post'><input type='hidden' name='token' value='{token}'>{''.join(blocks)}<p><button type='submit'>Run deterministic audit</button> <a href='/'>Cancel</a></p></form>")
+        stand_in = detected.get("description", "")
+        description_note = f"<div class='notice'><strong>Check the description.</strong> No column is named Description, so {html.escape(stand_in)} was preselected for it. If it holds item numbers, map the column that describes the work.</div>" if normalize_name(stand_in) in FALLBACK_DESCRIPTION_NAMES and mapping.get("description") == stand_in else ""
+        blocks.append(f"<section class='card'><h2>Sheet: {html.escape(sheet)}</h2>{_header_note(session, sheet, headers)}{_rows_not_audited_note(session, sheet)}{profile_note}{description_note}{_unclear_columns_note(headers, mapping)}<p><label><input type='checkbox' name='include__{quote(sheet, safe='')}' value='1'{include}> Include this sheet in the audit</label></p><p>Map fields marked * for each included sheet. Sheets such as cover pages can remain excluded. Detected columns are preselected and remain editable.</p><div style='display:flex;gap:1rem;flex-wrap:wrap'>{''.join(selects)}</div><h3>Preview (first {len(sample_rows)} rows)</h3><div style='overflow:auto'><table><thead><tr>{preview_head}</tr></thead><tbody>{preview_rows}</tbody></table></div></section>")
+    return page("Map columns", f"{alert}<form action='/audit' method='post'><input type='hidden' name='token' value='{token}'>{''.join(blocks)}{_left_out_sheets(session)}<p><button type='submit'>Run deterministic audit</button> <a href='/'>Cancel</a></p></form>")
 
 
 def _review_row(finding: dict, state: dict[str, str]) -> str:
@@ -157,8 +275,30 @@ def findings_page(token: str, session: dict, message: str = "") -> bytes:
     return page("Audit results", f"""{alert}<div class='notice'><strong>{html.escape(metrics['status'])}.</strong> Deterministic review prompts only; this is not a bid certification.</div><section class='card'><div class='metrics'><div class='metric'><strong>{metrics['affected_rows']} / {result['rows_reviewed']}</strong><br>Affected rows ({metrics['affected_row_percent']}%)</div><div class='metric'><strong>{metrics['priority_rows']}</strong><br>Critical/high-priority rows</div><div class='metric'><strong>{metrics['finding_count']}</strong><br>Total findings</div><div class='metric'><strong>{result['score']}/100</strong><br>Legacy score</div></div><p><strong>Rows reviewed:</strong> {result['rows_reviewed']} &nbsp; <strong>Review-status score:</strong> {result['score']}/100 (legacy) &nbsp; <strong>Sheets:</strong> {html.escape(', '.join(result['sheets_reviewed']))}</p><p>Critical: {counts['Critical']} | High: {counts['High']} | Medium: {counts['Medium']} | Low: {counts['Low']}</p><p><strong>Human review:</strong> {review_summary}</p><p>{html.escape(result['score_explanation'])}</p><p><a class='button' href='/export/findings?token={token}'>Download findings CSV</a> <a class='button' href='/export/review?token={token}'>Download review CSV</a> <a class='button' href='/export/summary?token={token}'>Download management summary HTML</a> <a href='/'>Start another audit</a></p></section><section class='card'><h2>Findings review</h2><p>Review state is temporary and local to this session. It does not alter the original estimate, deterministic findings, severity, or score. Suppressed findings require a reason.</p><form action='/review' method='post'><input type='hidden' name='token' value='{html.escape(token, quote=True)}'><div style='overflow:auto'><table><thead><tr><th>Severity</th><th>Rule</th><th>Sheet</th><th>Row</th><th>Field</th><th>Finding</th><th>Evidence</th><th>Recommended action</th><th>Review status</th><th>Reason / note</th></tr></thead><tbody>{rows}</tbody></table></div><p><button type='submit'>Save review states</button></p></form></section>{_reference_panel(token, session)}""")
 
 
+def _take_in_unread_upload(connection: socket.socket) -> None:
+    """Read and drop what is left of an upload until the browser closes its side.
+
+    An upload can be refused before it is read. Closing the socket then resets the
+    connection, and the browser shows its own error page instead of our message.
+    """
+    deadline = time.monotonic() + UNREAD_UPLOAD_SECONDS
+    try:
+        connection.shutdown(socket.SHUT_WR)  # the answer is complete
+        while (left := deadline - time.monotonic()) > 0:
+            connection.settimeout(left)  # a slow upload may pause
+            if not connection.recv(65_536):
+                break
+    except OSError:
+        pass  # the browser is gone, or the time is over
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "CivilBidAuditor/0.1"
+
+    def finish(self) -> None:
+        super().finish()
+        if getattr(self, "command", None) == "POST":
+            _take_in_unread_upload(self.connection)
 
     def log_message(self, fmt: str, *args: object) -> None:
         print("[audit] " + fmt % args)
@@ -212,13 +352,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parsed.path == "/prepare":
                 name, data = read_uploaded_file(self)
-                session = {"filename": Path(name).name, "sheets": parse_upload(name, data)}
+                session = estimate_session(Path(name).name, data)
                 token = secrets.token_urlsafe(18)
                 store_session(token, session)
                 self.send_html(mapping_page(token, session))
                 return
             if parsed.path == "/sample":
-                session = {"filename": SAMPLE.name, "sheets": parse_upload(SAMPLE.name, SAMPLE.read_bytes())}
+                session = estimate_session(SAMPLE.name, SAMPLE.read_bytes())
                 token = secrets.token_urlsafe(18)
                 store_session(token, session)
                 self.send_html(mapping_page(token, session))
@@ -231,20 +371,26 @@ class Handler(BaseHTTPRequestHandler):
                         raise InputError("This temporary audit session expired. Upload the file again.")
                     selected: dict[str, list[dict[str, str]]] = {}
                     mappings: dict[str, dict[str, str]] = {}
+                    choices: dict[str, dict[str, str]] = {}
                     for sheet, rows in session["sheets"].items():
                         encoded = quote(sheet, safe="")
-                        mappings[sheet] = {}
-                        for field in (*REQUIRED_FIELDS, *OPTIONAL_FIELDS):
-                            value = form.get(f"map__{encoded}__{field}", [""])[0]
-                            if value:
-                                mappings[sheet][field] = value
+                        # A submitted blank is the reviewer's "not mapped" choice and is
+                        # passed to the audit; the session keeps mapped fields only.
+                        submitted = {field: form.get(f"map__{encoded}__{field}") for field in (*REQUIRED_FIELDS, *OPTIONAL_FIELDS)}
+                        choices[sheet] = {field: values[0] for field, values in submitted.items() if values}
+                        mappings[sheet] = {field: value for field, value in choices[sheet].items() if value}
                         if form.get(f"include__{encoded}", [""])[0] == "1":
                             selected[sheet] = rows
-                    if not selected:
-                        selected = {sheet: rows for sheet, rows in session["sheets"].items() if all(mappings.get(sheet, {}).get(field) for field in REQUIRED_FIELDS)}
-                    if not selected:
-                        raise InputError("Select at least one sheet with all required mappings.")
-                    session["result"] = audit(selected, mappings)
+                    try:
+                        if not selected:
+                            selected = _sheet_without_a_tick(session["sheets"], mappings)
+                        result = audit(selected, choices)
+                    except InputError as exc:
+                        if not session["sheets"]:
+                            raise  # an archived review has no columns to map
+                        self.send_html(mapping_page(token, session, str(exc), mappings, selected), HTTPStatus.BAD_REQUEST)
+                        return
+                    session["result"] = result
                     session["audit_sheets"] = selected
                     session["mappings"] = mappings
                     session["dispositions"] = default_dispositions(session["result"])

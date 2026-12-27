@@ -18,14 +18,8 @@ import audit_engine_legacy as _legacy
 from audit_engine_legacy import *  # noqa: F401,F403 - compatibility re-export
 
 
-def parse_csv_bytes(data: bytes, name: str = "upload.csv") -> dict[str, list[dict[str, str]]]:
-    """Parse UTF-8 CSV with controlled early-row header detection.
-
-    The first ``HEADER_SCAN_ROWS`` physical rows are scored with the same alias
-    policy as XLSX. If confidence is below the existing threshold, the first
-    readable row remains the header so manual mapping stays possible. Original
-    physical row numbers are retained in ``__source_row``.
-    """
+def read_csv_rows(data: bytes, name: str = "upload.csv") -> dict[str, SheetRows]:
+    """Read the cell texts of a UTF-8 CSV file under the name that its sheet gets."""
     if not data.strip():
         raise InputError("The CSV file is blank. Export at least a header row and one estimate row.")
     if len(data) > MAX_UPLOAD_BYTES:
@@ -41,33 +35,43 @@ def parse_csv_bytes(data: bytes, name: str = "upload.csv") -> dict[str, list[dic
         raise InputError(f"CSV could not be read: {exc}") from exc
     if not sparse_rows or not any(any(value.strip() for value in values) for _, values in sparse_rows):
         raise InputError("CSV has no header row.")
+    return {Path(name).stem or "CSV": sparse_rows}
 
-    header_index = _legacy._detect_header_index(sparse_rows)
-    headers = [value.strip() for value in sparse_rows[header_index][1]]
-    if not any(headers):
-        raise InputError("CSV has no header row.")
 
-    rows: list[dict[str, str]] = []
-    for source_row, source in sparse_rows[header_index + 1:]:
-        record = {
-            headers[index]: (source[index].strip() if index < len(source) else "")
-            for index in range(len(headers))
-            if headers[index]
-        }
-        if any(record.values()):
-            record["__source_row"] = str(source_row)
-            rows.append(record)
-    if not rows:
-        raise InputError("CSV has a header but no estimate rows.")
-    return {Path(name).stem or "CSV": rows}
+def parse_csv_bytes(data: bytes, name: str = "upload.csv") -> dict[str, list[dict[str, str]]]:
+    """Parse UTF-8 CSV with the controlled early-row header detection of XLSX.
+
+    Original physical row numbers are retained in ``__source_row``.
+    """
+    source_rows = read_csv_rows(data, name)
+    return _with_estimate_rows(name, _legacy.rows_by_column(source_rows, _legacy.detect_header_rows(source_rows)))
+
+
+def _with_estimate_rows(filename: str, sheets: dict[str, list[dict[str, str]]]) -> dict[str, list[dict[str, str]]]:
+    if sheets:
+        return sheets
+    if Path(filename).suffix.casefold() == ".xlsx":
+        raise InputError("XLSX has no readable sheet with a header and estimate rows.")
+    raise InputError("CSV has a header but no estimate rows.")
+
+
+def parse_with_source_rows(filename: str, data: bytes) -> tuple[dict[str, list[dict[str, str]]], dict[str, SheetRows], dict[str, int]]:
+    """Parse an upload; also return its raw rows and header rows, so that another header row can be chosen."""
+    source_rows = read_upload(filename, data)
+    header_rows = _legacy.detect_header_rows(source_rows)
+    return _with_estimate_rows(filename, _legacy.rows_by_column(source_rows, header_rows)), source_rows, header_rows
 
 
 def parse_upload(filename: str, data: bytes) -> dict[str, list[dict[str, str]]]:
+    return parse_with_source_rows(filename, data)[0]
+
+
+def read_upload(filename: str, data: bytes) -> dict[str, SheetRows]:
     suffix = Path(filename).suffix.casefold()
     if suffix == ".csv":
-        return parse_csv_bytes(data, filename)
+        return read_csv_rows(data, filename)
     if suffix == ".xlsx":
-        return _legacy.parse_xlsx_bytes(data)
+        return _legacy.read_xlsx_rows(data)
     raise InputError("Supported file types are .csv and .xlsx. Legacy .xls, PDFs, images, and macros are unsupported.")
 
 
@@ -97,7 +101,9 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
         headers = [header for header in list(rows[0]) if not header.startswith("__")] if rows else []
         detected = column_map(headers)
         supplied = (mappings or {}).get(sheet, {})
-        map_for_sheet = {**detected, **{field: column for field, column in supplied.items() if column}}
+        # An explicit blank means "not mapped" and must win over detection; only
+        # fields that the caller left out altogether fall back to it.
+        map_for_sheet = {field: column for field, column in {**detected, **supplied}.items() if column}
         missing = [field for field in REQUIRED_FIELDS if not map_for_sheet.get(field)]
         if missing:
             missing_mappings.append(f"{sheet}: {', '.join(missing)}")
@@ -175,7 +181,8 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
             for sheet, row in locations:
                 add("Medium", "R008", sheet, row, "description", "Exact duplicate item key detected within the same estimate context.", f"{key[0]} at {locations}", "Confirm the repeat is intended or remove the duplicate.")
     for (desc, hierarchy), group in description_groups.items():
-        signatures = {(_legacy.normalize_unit(v.get("unit")), str(_legacy.number(v.get("quantity"))), str(_legacy.number(v.get("rate")))) for _, _, v in group}
+        # Another quantity alone is ordinary: a tax or haul line repeats within one activity.
+        signatures = {(_legacy.normalize_unit(v.get("unit")), str(_legacy.number(v.get("rate")))) for _, _, v in group}
         units = {_legacy.normalize_unit(v.get("unit")) for _, _, v in group if v.get("unit", "").strip()}
         context_label = ", ".join(value for value in hierarchy if value) or "no hierarchy supplied"
         if len(group) > 1 and len(signatures) > 1:
@@ -193,7 +200,8 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
     for sheet, row, _, values in all_rows:
         rate = _legacy.number(values.get("rate"))
         peer = _legacy._peer_key(values)
-        if rate is not None and rate > 0 and peer[0]:
+        # A lump sum prices one whole scope, so two of them say nothing about each other.
+        if rate is not None and rate > 0 and peer[0] not in ("", "ls"):
             rate_peers[peer].append((sheet, row, rate))
     for (unit, resource_class), peers in rate_peers.items():
         if len(peers) < 4:

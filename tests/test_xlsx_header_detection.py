@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import re
 import sys
 import unittest
 import zipfile
@@ -95,6 +96,26 @@ class XlsxHeaderDetectionTests(unittest.TestCase):
         self.assertEqual(result["score"], 100)
         self.assertEqual(sheets["Estimate"][0]["__source_row"], "4")
 
+    def test_header_scan_stops_at_worksheet_row_20_even_when_blank_rows_are_omitted(self):
+        # Blank rows are written as empty <row> elements here; drop them the way Excel does.
+        rows = [["Custom Scope", "Custom Qty", "Measure", "Custom Rate"], ["Pipe", "10", "M", "100"]]
+        rows += [[] for _ in range(28)]
+        rows += [["Description", "Quantity", "Unit", "Rate"], ["Later section", "1", "EA", "5"]]
+        source = zipfile.ZipFile(io.BytesIO(xlsx_bytes(rows)))
+        out = io.BytesIO()
+        with source, zipfile.ZipFile(out, "w") as book:
+            for name in source.namelist():
+                text = source.read(name).decode("utf-8")
+                book.writestr(name, re.sub(r"<row r='\d+'></row>", "", text))
+        sheet = parse_upload("estimate.xlsx", out.getvalue())["Estimate"]
+        self.assertEqual(sheet[0]["Custom Scope"], "Pipe")
+        self.assertEqual(sheet[0]["__source_row"], "2")
+
+    def test_two_columns_of_one_name_keep_their_values(self):
+        data = xlsx_bytes([["Description", "Quantity", "Quantity", "Unit", "Rate"], ["Dig", "1200", "7", "HR", "10"]])
+        row = parse_upload("e.xlsx", data)["Estimate"][0]
+        self.assertEqual((row["Quantity (column 2)"], row["Quantity (column 3)"]), ("1200", "7"))
+
     def test_first_row_fallback_is_retained_when_alias_confidence_is_low(self):
         data = xlsx_bytes([
             ["Custom Scope", "Custom Qty", "Measure", "Custom Rate"],
@@ -103,6 +124,12 @@ class XlsxHeaderDetectionTests(unittest.TestCase):
         sheets = parse_upload("estimate.xlsx", data)
         self.assertIn("Custom Scope", sheets["Estimate"][0])
         self.assertEqual(sheets["Estimate"][0]["__source_row"], "2")
+
+    def test_header_with_few_known_names_below_a_title_is_not_found(self):
+        # A known limit: every attempt to guess such a header lost rows in other layouts.
+        rows = [["Example Road Upgrade"], ["Description", "Qty", "UOM code", "Unit Cost"], ["Curb", "10", "M", "20"]]
+        sheet = parse_upload("estimate.xlsx", xlsx_bytes(rows))["Estimate"]
+        self.assertEqual([(row["Example Road Upgrade"], row["__source_row"]) for row in sheet], [("Description", "2"), ("Curb", "3")])
 
 
 if __name__ == "__main__":

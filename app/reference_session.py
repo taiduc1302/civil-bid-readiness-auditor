@@ -5,7 +5,7 @@ from collections import Counter
 import html
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 
 from audit_engine import InputError
 from operational_reference import (
@@ -18,6 +18,7 @@ from operational_reference import (
 from reference_metadata import build_reference_metadata
 from reference_validation import (
     REFERENCE_STATUSES,
+    UNIT_NOT_COMPARED,
     build_reference_index,
     canonicalize_export_rows,
     parse_reference_csv,
@@ -73,6 +74,12 @@ def parse_reference_multipart(message: Any) -> tuple[dict[str, tuple[str, bytes]
     return uploads, revisions
 
 
+def _audited_mappings(session: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Mappings of the sheets that were audited; a workbook may hold excluded ones."""
+    audited = session.get("audit_sheets", {})
+    return {sheet: mapping for sheet, mapping in session.get("mappings", {}).items() if sheet in audited}
+
+
 def validate_reference_submission(
     session: dict[str, Any],
     uploads: dict[str, tuple[str, bytes]],
@@ -86,7 +93,7 @@ def validate_reference_submission(
         raise InputError("This temporary audit session expired. Upload the estimate again.")
 
     revisions = revisions or {}
-    mappings = session.get("mappings", {})
+    mappings = _audited_mappings(session)
     activity_index = resource_index = None
     sources: list[str] = []
     metadata: list[dict[str, Any]] = []
@@ -122,7 +129,7 @@ def validate_reference_submission(
 
 def _source_operational_fields(session: dict[str, Any]) -> tuple[str, ...]:
     fields: set[str] = set()
-    for mapping in session.get("mappings", {}).values():
+    for mapping in _audited_mappings(session).values():
         if not mapping.get("activity"):
             continue
         fields.update(field for field in _OPERATIONAL_FIELDS if mapping.get(field))
@@ -141,7 +148,7 @@ def validate_operational_submission(
     if Path(name).suffix.casefold() != ".csv":
         raise InputError("Operational Activity reference must be a CSV file.")
 
-    mappings = session.get("mappings", {})
+    mappings = _audited_mappings(session)
     source_fields = set(_source_operational_fields(session))
     if not source_fields:
         raise InputError(
@@ -293,7 +300,7 @@ def _reference_rows(groups: list[tuple[str, list[dict[str, Any]]]]) -> str:
     return "".join(parts) or "<tr><td colspan='8'>No reference checks match the current view.</td></tr>"
 
 
-def _operational_panel(token: str, session: dict[str, Any]) -> str:
+def _operational_panel(session: dict[str, Any], action: str) -> str:
     if "audit_sheets" not in session:
         return ""
     source_fields = _source_operational_fields(session)
@@ -304,7 +311,6 @@ def _operational_panel(token: str, session: dict[str, Any]) -> str:
             "</section>"
         )
 
-    action = f"/references?token={quote(token, safe='')}"
     source_label = ", ".join("Crew Code" if field == "crew_code" else "Production Rate" for field in source_fields)
     form = f"""<form action='{action}' method='post' enctype='multipart/form-data'>
 <p><label>Operational Activity reference CSV <input type='file' name='operational_reference' accept='.csv' required></label><br>
@@ -355,7 +361,9 @@ def reference_panel(
     preserve: dict[str, str] | None = None,
 ) -> str:
     """Render code/unit references plus separate session-only operational evidence."""
-    action = f"/references?token={quote(token, safe='')}"
+    # The upload forms carry the current view so that their answer keeps it.
+    shown = {key: value for key, value in {**(preserve or {}), **(view or {})}.items() if value}
+    action = html.escape("/references?" + urlencode({"token": token, **shown}), quote=True)
     results = session.get("reference_results")
     metadata = session.get("reference_metadata", []) if results else []
     upload_form = f"""<form action='{action}' method='post' enctype='multipart/form-data'>
@@ -373,7 +381,7 @@ def reference_panel(
             "The app does not infer reference authority, replacement codes, or unit conversions.</p>"
             f"{upload_form}</section>"
         )
-        return regular_html + _operational_panel(token, session)
+        return regular_html + _operational_panel(session, action)
 
     view = {
         "ref_status": str((view or {}).get("ref_status", "Exceptions") or "Exceptions"),
@@ -395,14 +403,26 @@ def reference_panel(
 
     counts = Counter(item["status"] for item in results)
     summary = " | ".join(f"{status}: {counts.get(status, 0)}" for status in REFERENCE_STATUSES)
+    # Packages of earlier versions name no reason, but a blank reference unit shows it.
+    code_only = Counter(
+        item["reference_type"] for item in results
+        if UNIT_NOT_COMPARED in item["message"] or (item["status"] == "MATCH" and not item["reference_unit"])
+    )
+    # The default view hides these checks, because their status is MATCH.
+    code_only_html = "".join(
+        f"<p>{role.capitalize()} checks without a unit comparison: {code_only[role]}. Only the code matched; the message of "
+        "each check, or its blank reference unit, says why the unit was not compared. All checks and the CSV show them.</p>"
+        for role in ("activity", "resource") if code_only[role]
+    )
     rows = _reference_rows(groups)
     controls = _reference_controls(token, results, view, preserve, len(filtered))
     regular_html = f"""<section class='card'><h2>Governed reference validation</h2>
 <p><strong>Results:</strong> {html.escape(summary)}</p>
+{code_only_html}
 <p>Checks use only the explicitly uploaded reference files for this temporary session. A match and a recorded hash do not establish authority or HeavyBid import approval.</p>
 {metadata_html}
 {controls}
 <p><a class='button' href='/export/references?token={html.escape(token, quote=True)}'>Download reference checks CSV</a></p>
 <div style='overflow:auto'><table><caption>Visible governed reference checks</caption><thead><tr><th>Status</th><th>Type</th><th>Sheet</th><th>Row</th><th>Source code</th><th>Reference code</th><th>Reference unit</th><th>Message</th></tr></thead><tbody>{rows}</tbody></table></div>
 <h3>Replace / rerun references</h3>{upload_form}</section>"""
-    return regular_html + _operational_panel(token, session)
+    return regular_html + _operational_panel(session, action)

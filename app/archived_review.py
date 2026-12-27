@@ -15,10 +15,12 @@ import zipfile
 from collections import Counter
 from typing import Any
 
+from csv_text import unguard_csv_text
 from package_preview import inspect_review_package_members
 from review_package import verify_review_package
 
 ARCHIVED_REVIEW_SESSION_MODE = "archived_review_snapshot"
+UNSPECIFIED_SESSION_MODE = "legacy_package_v1_unspecified"
 MAX_CONTINUATION_ROWS = 1000
 _SEVERITY_WEIGHT = {"Critical": 20, "High": 10, "Medium": 5, "Low": 2}
 _FINDING_FIELDS = (
@@ -44,7 +46,7 @@ def _manifest(data: bytes) -> dict[str, Any]:
 def _source_session_mode(manifest: dict[str, Any]) -> str:
     context = manifest.get("session_context")
     if context is None:
-        return "legacy_package_v1_unspecified"
+        return UNSPECIFIED_SESSION_MODE
     if not isinstance(context, dict):
         raise ValueError("Archived continuation rejects an invalid source session_context.")
     mode = str(context.get("mode", "") or "")
@@ -106,13 +108,13 @@ def build_archived_review_session(package_filename: str, data: bytes) -> dict[st
     for archived in full.get("finding_rows", []):
         finding_id = _int_value(archived.get("id"), "finding id", allow_zero=False)
         source_row = _int_value(archived.get("row", 0), "finding source row")
-        finding = {field: str(archived.get(field, "") or "") for field in _FINDING_FIELDS}
+        finding = {field: unguard_csv_text(archived.get(field, "") or "") for field in _FINDING_FIELDS}
         finding["id"] = finding_id
         finding["row"] = source_row
         findings.append(finding)
         dispositions[finding_id] = {
             "status": str(archived.get("review_status", "") or ""),
-            "reason": str(archived.get("review_reason", "") or ""),
+            "reason": unguard_csv_text(archived.get("review_reason", "") or ""),
         }
 
     counts = Counter(str(item.get("severity", "")) for item in findings)
@@ -149,7 +151,7 @@ def build_archived_review_session(package_filename: str, data: bytes) -> dict[st
     }
 
     reference_results = [
-        {field: str(item.get(field, "") or "") for field in _REFERENCE_CORE_FIELDS}
+        {field: unguard_csv_text(item.get(field, "") or "") for field in _REFERENCE_CORE_FIELDS}
         for item in full.get("reference_rows", [])
     ]
     metadata = list(full.get("reference_metadata", []))

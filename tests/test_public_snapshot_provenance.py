@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import unittest
@@ -15,6 +16,13 @@ class PublicSnapshotProvenanceTests(unittest.TestCase):
 
     def test_initial_snapshot_manifest_is_preserved_as_dated_history(self):
         self.assertTrue(HISTORICAL.is_file())
+        # Same bytes as the file first published at the repository root (Git may
+        # check it out with CRLF on Windows).
+        published = HISTORICAL.read_bytes().replace(b"\r\n", b"\n")
+        self.assertEqual(
+            hashlib.sha256(published).hexdigest(),
+            "35afb2440dd5d8cdab2a31370c8a106a57a458309b43120e68c4efc6b7dcedc7",
+        )
         manifest = json.loads(HISTORICAL.read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], "1.0.0")
         self.assertEqual(manifest["generated_at"], "2026-08-19T00:00:00Z")

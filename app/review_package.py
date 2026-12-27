@@ -1,6 +1,7 @@
 """Deterministic in-memory ZIP export and integrity verification for review sessions."""
 from __future__ import annotations
 
+import csv
 import hashlib
 import io
 import json
@@ -12,7 +13,10 @@ from typing import Any
 
 from audit_engine import findings_csv, management_summary_html
 from finding_review import findings_review_csv, review_metrics
+from package_preview import MAX_PACKAGE_ROWS, inspect_review_package_members
 from reference_metadata import reference_review_csv
+from strict_json import load_json_object
+from zip_safety import MEMBER_READ_ERRORS, is_directory_entry
 
 PACKAGE_FORMAT = "civil-estimate-review-package"
 PACKAGE_VERSION = 1
@@ -99,6 +103,25 @@ def integrity_manifest(members: dict[str, bytes]) -> dict[str, Any]:
     }
 
 
+def _require_verifiable_members(members: dict[str, bytes]) -> None:
+    """Refuse an export that this app's own verifier could not open again."""
+    for name, data in sorted(members.items()):
+        if len(data) > MAX_MEMBER_BYTES:
+            raise ValueError(f"Review package cannot be exported: {name} exceeds the 25 MB verification limit.")
+        if name.endswith(".csv"):
+            try:
+                rows = sum(1 for _ in csv.reader(io.StringIO(data.decode("utf-8")))) - 1
+            except csv.Error as exc:
+                raise ValueError(
+                    f"Review package cannot be exported: a text value in {name} is longer than "
+                    f"{csv.field_size_limit():,} characters. Shorten that text in the source estimate, reference, or review reason."
+                ) from exc
+            if rows > MAX_PACKAGE_ROWS:
+                raise ValueError(f"Review package cannot be exported: {name} has more than {MAX_PACKAGE_ROWS:,} rows.")
+    if sum(len(data) for data in members.values()) > MAX_TOTAL_UNCOMPRESSED_BYTES:
+        raise ValueError("Review package cannot be exported: it exceeds the 75 MB uncompressed verification limit.")
+
+
 def build_review_package(session: dict[str, Any]) -> tuple[bytes, str]:
     """Return deterministic ZIP bytes and a safe download filename."""
     if "result" not in session:
@@ -128,11 +151,14 @@ def build_review_package(session: dict[str, Any]) -> tuple[bytes, str]:
     members["integrity.json"] = (
         json.dumps(integrity, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     ).encode("utf-8")
+    _require_verifiable_members(members)
 
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as book:
         for name in sorted(members):
             _write_member(book, name, members[name])
+    if output.tell() > MAX_PACKAGE_BYTES:
+        raise ValueError("Review package cannot be exported: it exceeds the 50 MB verification limit.")
     return output.getvalue(), package_filename(str(session.get("filename", "review")))
 
 
@@ -148,18 +174,17 @@ def _read_member(book: zipfile.ZipFile, name: str) -> bytes:
     """Read one ZIP member while converting corruption/codec errors to a controlled failure."""
     try:
         return book.read(name)
-    except (zipfile.BadZipFile, RuntimeError, KeyError, NotImplementedError, OSError) as exc:
+    except MEMBER_READ_ERRORS as exc:
         raise ValueError(f"Review package member could not be read safely: {name}") from exc
 
 
 def _read_json(book: zipfile.ZipFile, name: str) -> dict[str, Any]:
-    try:
-        value = json.loads(_read_member(book, name).decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError(f"Review package contains invalid {name}.") from exc
-    if not isinstance(value, dict):
-        raise ValueError(f"Review package {name} must contain a JSON object.")
-    return value
+    return load_json_object(_read_member(book, name), f"Review package {name}")
+
+
+def _is_version(value: Any, expected: int) -> bool:
+    """True == 1 in Python, but a JSON boolean is not a version number."""
+    return type(value) is int and value == expected
 
 
 def verify_review_package(data: bytes) -> dict[str, Any]:
@@ -177,7 +202,7 @@ def verify_review_package(data: bytes) -> dict[str, Any]:
 
     with book:
         infos = book.infolist()
-        directories = [info.filename for info in infos if info.is_dir()]
+        directories = [info.filename for info in infos if is_directory_entry(info)]
         if directories:
             raise ValueError(
                 "Review package contains unsupported directory entries: " + ", ".join(sorted(directories))
@@ -205,9 +230,9 @@ def verify_review_package(data: bytes) -> dict[str, Any]:
             raise ValueError("Review package exceeds the 75 MB uncompressed verification limit.")
 
         integrity = _read_json(book, "integrity.json")
-        if integrity.get("integrity_format") != INTEGRITY_FORMAT or integrity.get("integrity_version") != INTEGRITY_VERSION:
+        if integrity.get("integrity_format") != INTEGRITY_FORMAT or not _is_version(integrity.get("integrity_version"), INTEGRITY_VERSION):
             raise ValueError("Review package integrity contract is unsupported.")
-        if integrity.get("package_format") != PACKAGE_FORMAT or integrity.get("package_version") != PACKAGE_VERSION:
+        if integrity.get("package_format") != PACKAGE_FORMAT or not _is_version(integrity.get("package_version"), PACKAGE_VERSION):
             raise ValueError("Review package integrity metadata does not match the supported package identity.")
         expected = integrity.get("members")
         if not isinstance(expected, dict):
@@ -234,7 +259,7 @@ def verify_review_package(data: bytes) -> dict[str, Any]:
                 raise ValueError(f"Review package member SHA-256 does not match integrity metadata: {name}")
 
         manifest = _read_json(book, "manifest.json")
-        if manifest.get("package_format") != PACKAGE_FORMAT or manifest.get("package_version") != PACKAGE_VERSION:
+        if manifest.get("package_format") != PACKAGE_FORMAT or not _is_version(manifest.get("package_version"), PACKAGE_VERSION):
             raise ValueError("Review package manifest identity is unsupported.")
 
     verified = {
@@ -248,9 +273,6 @@ def verify_review_package(data: bytes) -> dict[str, Any]:
         "approval_inferred": False,
         "heavybid_import_validated": False,
     }
-    # Lazy import avoids a module cycle while ensuring semantic inspection can
-    # never run before structure/hash verification succeeds.
-    from package_preview import inspect_review_package_members
-
+    # Semantic inspection runs only after structure/hash verification succeeded.
     verified["snapshot_preview"] = inspect_review_package_members(payload, verified)
     return verified

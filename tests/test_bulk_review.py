@@ -294,6 +294,38 @@ class BulkReviewPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ids do not match"):
             apply_bulk_review_plan(self.result, self.dispositions, plan)
 
+    def test_changed_evidence_or_action_makes_a_plan_stale(self):
+        for field in ("evidence", "recommended_action"):
+            for finding in self.result["findings"]:
+                finding[field] = "as previewed"
+            plan = self.plan()
+            for index in (0, 2):  # a selected and an unselected finding
+                with self.subTest(field=field, index=index):
+                    changed = copy.deepcopy(self.result)
+                    changed["findings"][index][field] = "different now"
+                    with self.assertRaisesRegex(ValueError, "stale"):
+                        apply_bulk_review_plan(changed, self.dispositions, plan)
+
+    def test_only_whole_number_ids_are_accepted(self):
+        for value in (1.9, 1.0, "1.9", "1_0", None, "x"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "Invalid bulk review finding id"):
+                    self.plan(ids=(value,))
+        self.assertEqual(self.plan(ids=("1", " 2 "))["target_ids"], [1, 2])
+
+    def test_repeated_ids_in_the_result_are_rejected(self):
+        plan = self.plan()
+        self.result["findings"].append({**self.result["findings"][0], "message": "Another finding"})
+        with self.assertRaisesRegex(ValueError, "finding id 1 is not unique"):
+            self.plan()
+        with self.assertRaisesRegex(ValueError, "finding id 1 is not unique"):
+            apply_bulk_review_plan(self.result, self.dispositions, plan)
+
+    def test_overlong_reason_is_refused_before_a_plan_exists(self):
+        result = {"findings": [{"id": 1}]}
+        with self.assertRaisesRegex(ValueError, "at most 131,071 characters"):
+            build_bulk_review_plan(result, {}, [1], "Reviewed", "x" * 140_000, ownership_acknowledged=True)
+
 
 if __name__ == "__main__":
     unittest.main()

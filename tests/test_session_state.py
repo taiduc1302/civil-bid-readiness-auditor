@@ -3,6 +3,7 @@ import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
@@ -38,6 +39,17 @@ class SessionStateTests(unittest.TestCase):
         self.assertIn("token", self.sessions)
         self.assertEqual(expire_sessions(self.sessions, 30.0, now=151.0), ["token"])
         self.assertNotIn("token", self.sessions)
+
+    def test_time_spent_inside_a_request_is_not_idle_time(self):
+        with patch("session_state._clock") as clock:
+            clock.return_value = 100.0
+            register_session(self.sessions, "token", {"value": 1})
+            with session_scope(self.sessions, "token", 30.0) as session:
+                self.assertIsNotNone(session)
+                clock.return_value = 190.0
+            self.assertEqual(self.sessions["token"]["last_access"], 190.0)
+            clock.return_value = 210.0
+            self.assertEqual(expire_sessions(self.sessions, 30.0), [])
 
     def test_expired_lookup_fails_closed(self):
         register_session(self.sessions, "token", {"value": 1}, now=100.0)

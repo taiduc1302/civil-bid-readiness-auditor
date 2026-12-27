@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import html
 import http.client
 import io
 import re
@@ -8,12 +9,14 @@ import sys
 import threading
 import unittest
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
-from server import Handler, ThreadingHTTPServer
+from audit_engine import parse_upload
+from reference_session import reference_panel, validate_reference_submission
+from server import Handler, ThreadingHTTPServer, detected_mapping
 
 
 class ServerReferenceViewTests(unittest.TestCase):
@@ -114,6 +117,75 @@ class ServerReferenceViewTests(unittest.TestCase):
         self.assertIn(b"value='NO_MATCH' selected", filtered)
         self.assertIn(b"<td class='NO_MATCH'>", filtered)
         self.assertNotIn(b"<td class='UNIT_MISMATCH'>", filtered)
+
+    def reference_page(self, estimate: bytes, reference: bytes, role: str = "activity") -> bytes:
+        """Audit an estimate with the columns the app detects, then check it against one reference."""
+        sheets = parse_upload("estimate.csv", estimate)
+        rows = sheets["estimate"]
+        mapping, _ = detected_mapping([header for header in rows[0] if not header.startswith("__")])
+        session = {"result": {}, "audit_sheets": sheets, "mappings": {"estimate": mapping}}
+        session.update(validate_reference_submission(session, {f"{role}_reference": ("ref.csv", reference)}, {}))
+        return reference_panel("token", session).encode()
+
+    def test_cost_type_column_does_not_hide_an_activity_unit_mismatch(self):
+        page = self.reference_page(
+            b"Activity Code,Cost Type,Description,Quantity,Unit,Rate\nEXC,Subcontract,Common excavation,1200,HR,12.5\n",
+            b"activity_code,unit\nEXC,BCY\n",
+        )
+        self.assertIn(b"<td class='UNIT_MISMATCH'>", page)
+        self.assertNotIn(b"Activity checks without a unit comparison", page)
+
+    def test_default_view_says_how_many_units_were_not_compared(self):
+        page = self.reference_page(
+            b"Activity Code,Resource Code,Description,Quantity,Unit,Rate\nEXC,EQ-1,Excavator,8,HR,185\nEXC,,Excavation,9,BCY,12\n",
+            b"activity_code,unit\nEXC,BCY\n",
+        )
+        self.assertNotIn(b"<td class='MATCH'>", page)
+        self.assertIn(b"Activity checks without a unit comparison: 1.", page)
+
+    def test_checks_with_a_blank_unit_are_counted_as_not_compared(self):
+        estimate = (
+            b"Activity Code,Resource Code,Description,Quantity,Unit,Rate\n"
+            b"EXC,EQ-1,Excavator,8,HR,185\nGRD,,Grading,9,HR,12\nPIP,,Pipe,9,,12\nTOP,,Topsoil,9,M,12\n"
+        )
+        page = self.reference_page(estimate, b"activity_code,unit\nEXC,BCY\nGRD,\nPIP,M\nTOP,M\n")
+        self.assertIn(b"MATCH: 4", page)
+        self.assertIn(b"Activity checks without a unit comparison: 3.", page)
+        page = self.reference_page(estimate, b"resource_code,unit\nEQ-1,\n", "resource")
+        self.assertIn(b"Resource checks without a unit comparison: 1.", page)
+
+    def test_older_checks_without_a_reference_unit_are_counted_too(self):
+        """Packages of earlier versions give the plain message also where no unit was compared."""
+        check = {
+            "sheet": "E", "source_row": "2", "reference_type": "activity", "status": "MATCH", "code": "TOP",
+            "reference_code": "TOP", "reference_unit": "", "message": "Exact governed reference match.",
+        }
+        page = reference_panel("token", {"reference_results": [check, {**check, "source_row": "3", "reference_unit": "M2"}]})
+        self.assertIn("Activity checks without a unit comparison: 1.", page)
+
+    def test_replacing_a_reference_keeps_both_views(self):
+        token, _ = self.audited_with_resource_reference()
+        _, _, page = self.request("GET", f"/results?token={token}&severity=Priority&ref_status=All&ref_group=type&ref_q=EQ")
+        reference = ROOT / "samples" / "synthetic_resource_reference.csv"
+        body, headers = self.multipart(files={"resource_reference": (reference.name, reference.read_bytes())}, fields={})
+        actions = {html.unescape(item.decode()) for item in re.findall(rb"<form action='(/references[^']+)'", page)}
+        self.assertEqual(len(actions), 1)
+        status, _, page = self.request("POST", actions.pop(), body, headers)
+        self.assertEqual(status, 200)
+        self.assertIn(b"value='Priority' selected", page)
+        self.assertIn(b"name='ref_status' value='All'", page)
+        self.assertIn(b"name='ref_group' value='type'", page)
+        self.assertIn(b"name='ref_q' value='EQ'", page)
+
+    def test_attention_link_shows_every_reference_exception(self):
+        token, _ = self.audited_with_resource_reference()
+        _, _, page = self.request("GET", f"/results?token={token}&ref_type=activity&ref_q=nothing&severity=Priority")
+        link = html.unescape(re.search(rb"<a href='([^']+)'>View reference exceptions</a>", page).group(1).decode())
+        query = parse_qs(urlparse(link).query)
+        self.assertEqual(query["ref_status"], ["Exceptions"])
+        self.assertEqual(query["severity"], ["Priority"])
+        self.assertNotIn("ref_type", query)
+        self.assertNotIn("ref_q", query)
 
     def test_reference_view_composes_with_findings_view(self):
         token, _ = self.audited_with_resource_reference()

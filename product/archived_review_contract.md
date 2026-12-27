@@ -30,6 +30,10 @@ A continuation session is marked:
 
 The session records the source package filename, SHA-256, package/integrity versions, and source session mode. It does **not** retain the uploaded package bytes.
 
+## Spreadsheet guard
+
+Package CSV files put an apostrophe before text that a spreadsheet would read as a formula (`-5` becomes `'-5`). The continuation removes that apostrophe again, so findings, reasons, and reference checks read as they did before the export, and a re-export is unchanged. Text that itself starts with an apostrophe before a formula sign gets a second one on export, so both cases stay apart. Packages exported before this rule did not add the second one: for them, an original leading apostrophe in such text cannot be told from the guard and is removed as well.
+
 ## Available actions
 
 An archived continuation may:

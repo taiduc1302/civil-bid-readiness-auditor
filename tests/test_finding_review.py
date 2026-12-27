@@ -36,6 +36,24 @@ class FindingReviewTests(unittest.TestCase):
             validate_disposition("Suppressed", "")
         self.assertEqual(validate_disposition("Suppressed", "Known intentional allowance"), ("Suppressed", "Known intentional allowance"))
 
+    def test_overlong_reason_is_refused_with_the_limit(self):
+        dispositions = {1: {"status": "Open", "reason": ""}}
+        with self.assertRaisesRegex(ValueError, "at most 131,071 characters"):
+            set_disposition(dispositions, 1, "Reviewed", "x" * 140_000)
+        self.assertEqual(dispositions, {1: {"status": "Open", "reason": ""}})
+
+    def test_exports_and_counts_refuse_invalid_review_records(self):
+        result = {"findings": [{"id": 1}]}
+        for dispositions, message in (
+            ({1: {"status": "Ignore", "reason": ""}}, "Unsupported review status"),
+            ({1: {"status": "Suppressed", "reason": " "}}, "require a review reason"),
+            ({9: {"status": "Open", "reason": ""}}, "Unknown finding id: 9"),
+        ):
+            for consumer in (review_metrics, findings_review_csv):
+                with self.subTest(dispositions=dispositions, consumer=consumer.__name__):
+                    with self.assertRaisesRegex(ValueError, message):
+                        consumer(result, dispositions)
+
     def test_unknown_status_and_finding_fail_closed(self):
         dispositions = default_dispositions(self.result())
         with self.assertRaisesRegex(ValueError, "Unsupported review status"):

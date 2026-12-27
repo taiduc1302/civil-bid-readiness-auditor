@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from audit_engine import REPEATED_COLUMN
+
 
 PROFILE_HEAVYBID_STYLE_RESOURCE_EXPORT = "heavybid_style_resource_export"
 
@@ -61,8 +63,28 @@ def map_heavybid_style_headers(headers: Iterable[str]) -> dict[str, str]:
 
 def detect_heavybid_style_export(headers: Iterable[str]) -> bool:
     """Return True only when the supported hierarchy/resource signature is clear."""
-    mapped = map_heavybid_style_headers(headers)
-    return all(field in mapped for field in DETECTION_REQUIRED_FIELDS)
+    names = [_norm(header) for header in headers]
+    for field in DETECTION_REQUIRED_FIELDS:
+        aliases = {_norm(candidate) for candidate in HEAVYBID_STYLE_FIELDS[field]}
+        # No match: signature incomplete. Several: see ambiguous_required_fields.
+        if sum(name in aliases for name in names) != 1:
+            return False
+    return True
+
+
+def signature_columns(headers: Iterable[str]) -> dict[str, list[str]]:
+    """The columns that fit each required field, or nothing if the signature is incomplete."""
+    names = [(header, _norm(REPEATED_COLUMN.sub("", header))) for header in headers]
+    claims: dict[str, list[str]] = {}
+    for field in DETECTION_REQUIRED_FIELDS:
+        aliases = {_norm(candidate) for candidate in HEAVYBID_STYLE_FIELDS[field]}
+        claims[field] = [header for header, name in names if name in aliases]
+    return claims if all(claims.values()) else {}
+
+
+def ambiguous_required_fields(headers: Iterable[str]) -> dict[str, list[str]]:
+    """Required fields that several headers claim in an otherwise complete signature."""
+    return {field: found for field, found in signature_columns(headers).items() if len(found) > 1}
 
 
 def adapter_contract() -> dict[str, object]:

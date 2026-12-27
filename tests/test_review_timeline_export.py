@@ -46,23 +46,24 @@ def lineage(label: str) -> dict[str, object]:
 
 
 def finding(change_type: str, before_status: str, after_status: str) -> dict[str, object]:
+    evidence = {
+        "id": 1,
+        "severity": "High",
+        "rule_id": "R002",
+        "sheet": "Sheet 1",
+        "row": 7,
+        "field": "quantity",
+        "message": "Review source evidence",
+        "evidence": "source value present",
+        "recommended_action": "Human review",
+    }
     return {
         "change_type": change_type,
-        "anchor": {"sheet": "Sheet 1", "row": 7, "rule_id": "R001", "field": "quantity"},
+        "anchor": {"sheet": "Sheet 1", "row": 7, "rule_id": "R002", "field": "quantity"},
         "evidence_fields_changed": [],
         "review_fields_changed": [] if change_type == "UNCHANGED" else ["status"],
-        "before": {
-            "severity": "High",
-            "message": "Review source evidence",
-            "evidence": "source value present",
-            "recommended_action": "Human review",
-        },
-        "after": {
-            "severity": "High",
-            "message": "Review source evidence",
-            "evidence": "source value present",
-            "recommended_action": "Human review",
-        },
+        "before": dict(evidence),
+        "after": dict(evidence),
         "before_review": {"status": before_status, "reason": ""},
         "after_review": {"status": after_status, "reason": ""},
     }

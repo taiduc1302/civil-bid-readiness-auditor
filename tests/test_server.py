@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import html
 import http.client
 import re
+import socket
 import sys
 import threading
 import time
@@ -70,11 +72,54 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(second_status, 200)
         self.assertIn(b"Sheet: synthetic_civil_estimate", second_body)
 
+    def test_blank_choice_on_the_mapping_page_switches_an_optional_column_off(self):
+        def run(amount_choice):
+            _, _, page = self.request("POST", "/sample", b"", {"Content-Length": "0"})
+            page = page.decode()
+            fields = {"token": re.search(r"name='token' value='([^']+)'", page).group(1), "include__synthetic_civil_estimate": "1"}
+            # Submit every select exactly as a browser does, blank choices included.
+            for name, options in re.findall(r"<select name='(map__[^']+)'>(.*?)</select>", page, re.S):
+                selected = re.search(r"<option value='([^']*)' selected>", options)
+                fields[name] = selected.group(1) if selected else ""
+            self.assertEqual(fields["map__synthetic_civil_estimate__amount"], "Amount")
+            if amount_choice is not None:
+                fields["map__synthetic_civil_estimate__amount"] = amount_choice
+            encoded = urlencode(fields).encode()
+            status, _, _ = self.request("POST", "/audit", encoded, {"Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(encoded))})
+            self.assertEqual(status, 200)
+            session = SESSIONS[fields["token"]]
+            return {item["rule_id"] for item in session["result"]["findings"]}, session["mappings"]["synthetic_civil_estimate"]
+
+        rules, mapping = run(None)
+        self.assertIn("R011", rules)
+        self.assertEqual(mapping["amount"], "Amount")
+        rules, mapping = run("")
+        self.assertNotIn("R011", rules)
+        self.assertNotIn("amount", mapping)
+
     def test_malformed_multipart_returns_safe_error(self):
         payload = b"not a multipart payload"
         status, _, body = self.request("POST", "/prepare", payload, {"Content-Type": "text/plain", "Content-Length": str(len(payload))})
         self.assertEqual(status, 400)
         self.assertIn(b"multipart form data", body)
+
+    def test_answer_to_an_upload_that_is_not_read_arrives(self):
+        """Closing the socket over unread data resets it, and the browser shows its own error page."""
+        payload = b"x" * 3_000_000
+        for origin, expected in (({}, 400), ({"Origin": "http://evil.example"}, 403)):
+            with self.subTest(expected=expected):
+                headers = {"Content-Type": "text/plain", "Content-Length": str(len(payload)), **origin}
+                self.assertEqual(self.request("POST", "/prepare", payload, headers)[0], expected)
+
+    def test_answer_reaches_a_client_that_pauses_during_the_upload(self):
+        head = f"POST /prepare HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nContent-Type: text/plain\r\nContent-Length: 2000000\r\n\r\n"
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as client:
+            client.sendall(head.encode() + b"x" * 1_000_000)
+            time.sleep(1.3)
+            client.sendall(b"x" * 500_000)
+            time.sleep(0.2)
+            client.sendall(b"x" * 500_000)
+            self.assertIn(b" 400 ", client.recv(100))
 
     def test_loopback_authority_and_origin_validation(self):
         self.assertTrue(_loopback_authority("localhost"))
@@ -148,6 +193,109 @@ class ServerTests(unittest.TestCase):
         status, _, body = self.request("POST", "/audit", form, {"Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(form))})
         self.assertEqual(status, 200)
         self.assertIn(b"Rows reviewed:</strong> 1", body)
+
+    def mapping_form(self, text):
+        """Upload a CSV and return what a browser submits from the untouched mapping page."""
+        boundary = "----mapping-form"
+        payload = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"estimate\"; filename=\"e.csv\"\r\nContent-Type: text/csv\r\n\r\n{text}\r\n--{boundary}--\r\n").encode()
+        headers = {"Content-Type": f'multipart/form-data; boundary="{boundary}"', "Content-Length": str(len(payload))}
+        return self.untouched(html.unescape(self.request("POST", "/prepare", payload, headers)[2].decode()))
+
+    @staticmethod
+    def untouched(page):
+        """What a browser submits from a mapping page on which nothing was changed."""
+        fields = {"token": re.search(r"name='token' value='([^']+)'", page).group(1)}
+        for name, options in re.findall(r"<select name='(map__[^']+)'>(.*?)</select>", page, re.S):
+            selected = re.search(r"<option value='([^']*)' selected>", options)
+            fields[name] = selected.group(1) if selected else ""
+        fields.update((name, "1") for name in re.findall(r"name='(include__[^']+)' value='1' checked>", page))
+        return fields
+
+    def run_audit(self, fields):
+        encoded = urlencode(fields).encode()
+        status, _, body = self.request("POST", "/audit", encoded, {"Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(encoded))})
+        return status, html.unescape(body.decode())
+
+    def test_a_sheet_that_waits_for_a_choice_is_not_audited_without_a_tick(self):
+        rows = "10,1,EXC,Labor,Dig,5,HR,9\n20,2,EXC,Labor,Dig,8,HR,9"
+        for header, field, columns in (
+            ("Bid Item,Bid Item,Activity,Resource Type,Description,Quantity,Unit,Rate", "bid_item", ("Bid Item (column 1)", "Bid Item (column 2)")),
+            ("Bid Item,Activity,Activity,Resource Type,Description,Quantity,Unit,Rate", "activity", ("Activity (column 2)", "Activity (column 3)")),
+            ("Bid Item,Activity,Resource Type,Resource Type,Description,Quantity,Unit,Rate", "resource_type", ("Resource Type (column 3)", "Resource Type (column 4)")),
+        ):
+            with self.subTest(field=field):
+                fields = self.mapping_form(f"{header}\n{rows}")
+                self.assertNotIn("include__e", fields)
+                self.assertEqual(fields[f"map__e__{field}"], "")
+                status, body = self.run_audit(fields)
+                self.assertEqual(status, 400)
+                self.assertIn(f"{field}: {', '.join(columns)}", body)
+                self.assertIn("tick 'Include this sheet in the audit'", body)
+                self.assertNotIn("result", SESSIONS[fields["token"]])
+                # The choice alone is enough, and a tick without it says that no column applies.
+                self.assertEqual(self.run_audit({**fields, f"map__e__{field}": columns[0]})[0], 200)
+                self.assertEqual(self.run_audit({**fields, "include__e": "1"})[0], 200)
+
+    def test_with_several_sheets_only_ticked_ones_are_audited(self):
+        row = {"Description": "Pipe", "Quantity": "2", "Unit": "EA", "Rate": "10", "__source_row": "2"}
+        token = "no-sheet-ticked-test"
+        SESSIONS[token] = {"filename": "book.xlsx", "created": time.monotonic(), "sheets": {"Estimate": [row], "Alternate": [row]}}
+        fields = {"token": token}
+        for sheet in ("Estimate", "Alternate"):
+            fields.update({f"map__{sheet}__{name.casefold()}": name for name in ("Description", "Quantity", "Unit", "Rate")})
+        status, body = self.run_audit(fields)
+        self.assertEqual(status, 400)
+        self.assertIn("Select at least one sheet", body)
+        self.assertNotIn("result", SESSIONS[token])
+        self.assertEqual(self.run_audit({**fields, "include__Estimate": "1"})[0], 200)
+        self.assertEqual(SESSIONS[token]["result"]["sheets_reviewed"], ["Estimate"])
+
+    def test_a_refused_audit_brings_the_mapping_page_back_with_the_choices(self):
+        cover = {"Example Road": "Tender", "__source_row": "2"}
+        row = {"Description": "Pipe", "Quantity": "2", "Unit": "EA", "Unit Cost": "10", "Amount": "99", "__source_row": "2"}
+        token = "refused-audit-test"
+        SESSIONS[token] = {"filename": "book.xlsx", "created": time.monotonic(), "sheets": {"Cover": [cover], "Estimate": [row]}}
+        # No sheet is preselected, because the app does not know "Unit Cost". The reviewer maps it,
+        # switches the amount off and overlooks the box.
+        chosen = {"description": "Description", "quantity": "Quantity", "unit": "Unit", "rate": "Unit Cost", "amount": ""}
+        status, body = self.run_audit({"token": token, **{f"map__Estimate__{field}": column for field, column in chosen.items()}})
+        self.assertEqual(status, 400)
+        self.assertIn("Select at least one sheet", body)
+        self.assertIn("<form action='/audit'", body)
+        again = self.untouched(body)
+        self.assertEqual({field: again[f"map__Estimate__{field}"] for field in chosen}, chosen)
+        self.assertEqual([name for name in again if name.startswith("include__")], ["include__Estimate"])
+        self.assertEqual(self.run_audit(again)[0], 200)
+        self.assertEqual(SESSIONS[token]["result"]["sheets_reviewed"], ["Estimate"])
+        self.assertEqual(SESSIONS[token]["result"]["findings"], [])
+
+        # Boxes that were ticked stay as they are.
+        again.pop("include__Estimate")
+        status, body = self.run_audit({**again, "include__Cover": "1"})
+        self.assertEqual(status, 400)
+        self.assertIn("could not be mapped: Cover: description, quantity, unit, rate", body)
+        self.assertEqual([name for name in self.untouched(body) if name.startswith("include__")], ["include__Cover"])
+
+    def test_after_a_refused_audit_only_what_is_still_open_is_asked_again(self):
+        row = {"Item": "1", "Work": "Pipe", "Quantity": "2", "Unit": "EA", "Rate": "10", "Price": "11", "__source_row": "2"}
+        token = "asked-again-test"
+        SESSIONS[token] = {"filename": "book.xlsx", "created": time.monotonic(), "sheets": {"Base": [row], "Options": [row]}}
+        fields = {"token": token}
+        for sheet in ("Base", "Options"):
+            fields.update({f"map__{sheet}__{field}": column for field, column in {"description": "Work", "quantity": "Quantity", "unit": "Unit"}.items()})
+        status, body = self.run_audit({**fields, "map__Base__rate": "Price"})
+        self.assertEqual(status, 400)
+        self.assertEqual(body.count("Your choice is needed"), 1)  # on the sheet Options
+        self.assertNotIn("Check the description", body)
+        self.assertEqual([name for name in self.untouched(body) if name.startswith("include__")], ["include__Base"])
+
+    def test_a_column_name_with_a_line_break_is_read(self):
+        """Excel cells hold such names; browsers send the line break as CR LF, whatever the page held."""
+        fields = self.mapping_form('"Item\nDescription",Quantity,Unit,"Unit\nPrice"\nPipe,2,EA,10')
+        self.assertIn("include__e", fields)
+        status, _ = self.run_audit({name: re.sub(r"\r?\n", "\r\n", value) for name, value in fields.items()})
+        self.assertEqual(status, 200)
+        self.assertEqual(SESSIONS[fields["token"]]["result"]["findings"], [])
 
     def test_expired_export_returns_safe_error(self):
         status, _, body = self.request("GET", "/export/findings?token=not-a-session")
