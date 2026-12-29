@@ -9,7 +9,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from audit_engine import audit
-from test_content_delta import compare, estimate, lines_of
+from review_delta import compare_review_packages
+from review_delta_export import build_review_delta_export, verify_review_delta_export
+from review_package import build_review_package
+from test_content_delta import WORKBOOK_FIELDS, audited, compare, estimate, lines_of
+from workbook_fixture import ITEMS as BOOK_ITEMS, LINES as BOOK_LINES, estimate_workbook
 
 ITEM = ("Item", "Work", "Qty", "Unit", "Rate", "Amount")
 LINE = ("Item", "Activity", "Code", "Description", "Qty", "Unit", "Rate", "Amount")
@@ -175,6 +179,34 @@ class ComparisonTests(unittest.TestCase):
         result = compare(estimate(*lines), estimate(self.PIPE, *lines))
         self.assertEqual({item["rule_id"] for item in result["finding_changes"]}, {"R003", "R015"})
         self.assertEqual({item["change_type"] for item in result["finding_changes"]}, {"UNCHANGED"})
+
+
+class WorkbookTests(unittest.TestCase):
+    """The column names stand in row 4 below a title and are chosen by hand."""
+    MAPS = {
+        "Items": {"bid_item": "Item No.", "description": "Work", "quantity": "Qty", "unit": "UOM code", "rate": "Unit Cost", "amount": "Extended"},
+        "Resource lines": WORKBOOK_FIELDS,
+    }
+
+    def book(self, items, lines=BOOK_LINES):
+        return audited("estimate.xlsx", estimate_workbook(items, lines), self.MAPS, {"Items": 4, "Resource lines": 4})
+
+    def test_totals_are_checked_with_chosen_header_rows_and_an_inserted_line_is_the_only_news(self):
+        items = [[*BOOK_ITEMS[0][:4], "223.05", "26766"], [*BOOK_ITEMS[1][:4], "56", ""]]
+        earlier = self.book(items)
+        self.assertEqual(places(earlier["result"]["findings"]), [("R018", "Items", 6), ("R005", "Resource lines", 11)])
+        later = self.book(items, [["100", "A05", "SUB1", "Traffic control", "1", "LS", "5000", "5000", "Subcontract"], *BOOK_LINES])
+        result = compare(earlier, later)
+        self.assertEqual(result["line_counts"], {"UNCHANGED": 9, "CHANGED": 0, "ADDED": 1, "REMOVED": 0})
+        self.assertEqual([(item["change_type"], item["rule_id"]) for item in result["finding_changes"]],
+                         [("UNCHANGED", "R018"), ("UNCHANGED", "R005"), ("ADDED", "R019")])
+
+    def test_findings_of_a_whole_sheet_pass_the_evidence_bundle(self):
+        blank = [[*item[:5], ""] for item in BOOK_ITEMS]
+        packages = [build_review_package(self.book(items))[0] for items in (blank, BOOK_ITEMS)]
+        self.assertIn(("R018", "Items", 0), places(self.book(blank)["result"]["findings"]))
+        comparison = compare_review_packages("a.zip", packages[0], "b.zip", packages[1])
+        self.assertTrue(verify_review_delta_export(build_review_delta_export(comparison)[0])["valid"])
 
 
 if __name__ == "__main__":
