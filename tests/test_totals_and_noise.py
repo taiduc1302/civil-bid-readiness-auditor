@@ -8,7 +8,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
-from audit_engine import audit
+from archived_review import build_archived_review_session
+from audit_engine import audit, rows_to_read
+from finding_review import default_dispositions
 from review_delta import compare_review_packages
 from review_delta_export import build_review_delta_export, verify_review_delta_export
 from review_package import build_review_package
@@ -80,11 +82,46 @@ class ItemTotalTests(unittest.TestCase):
         rows_with_subtotals[0] = "100|||Storm pipe|120|M|208|24960"
         self.assertEqual(places(one_sheet(*rows_with_subtotals)), [("R019", "Rows", 2)])
 
+    def test_a_total_that_adds_activity_totals_to_their_own_lines_is_found(self):
+        activity = "200|B10||Place curb|400|M|95|38000"
+        doubled = "200|Curb|400|M|190|76000"
+        finding, = found([ITEMS[0], doubled], [*LINES, activity])
+        self.assertEqual((finding["rule_id"], finding["sheet"], finding["row"]), ("R019", "Items", 3))
+        self.assertEqual(finding["evidence"], "item 200: total 76000; sum of its 2 lines 38000; difference 38000")
+        self.assertEqual(places(one_sheet("200|||Curb|400|M|190|76000", activity, *LINES[3:])), [("R019", "Rows", 2)])
+        self.assertEqual(found(ITEMS, [*LINES, activity]), [])
+        # One activity may be split into rows that make up its total together.
+        parts = ["200|B10||Curb labour|100|HR|280|28000", "200|B10||Curb material|50|M3|200|10000"]
+        self.assertEqual(places(found([ITEMS[0], doubled], [*LINES, *parts], "R019")), [("R019", "Items", 3)])
+
+    def test_a_row_of_an_activity_that_is_no_total_of_it_stays_a_line(self):
+        permit = "200|B10||Permit|1|LS|500|500"
+        self.assertEqual(found([ITEMS[0], "200|Curb|400|M|96.25|38500"], [*LINES, permit]), [])
+        subtotal = "200|B20||Seeding|10|M2|50|500"
+        self.assertEqual(found([ITEMS[0], "200|Curb|400|M|97.5|39000"], [*LINES, permit, subtotal, "200|B20|S1|Seed|10|M2|50|500"], "R019"), [])
+
     def test_one_line_without_an_activity_is_no_total(self):
         self.assertEqual(one_sheet(*LINES, "200|||Traffic control|1|LS|5000|5000", "300|C10|X|Seed|10|M2|5|50"), [])
 
     def test_two_rows_that_could_be_the_total_are_not_judged(self):
         self.assertEqual(found([*ITEMS, "200|Curb, extra|10|M|95|950"], LINES, "R019"), [])
+
+    def test_an_item_that_heads_its_lines_as_well_is_compared(self):
+        lines = ["100|||Storm pipe|120|M|300|36000", *LINES[:3], "200|||Curb||||", *LINES[3:]]
+        self.assertEqual(places(found(["100|Storm pipe|120|M|300|36000", ITEMS[1]], lines, "R019")), [("R019", "Items", 2)])
+        self.assertEqual(found(ITEMS, [lines[0].replace("300|36000", "207|24840"), *lines[1:]], "R019"), [])
+        same_sheet = [*LINES[:3], "100|||Traffic control|1|LS|24840|24840"]
+        self.assertEqual(one_sheet("100|||Storm pipe|120|M|207|24840", *same_sheet), [])
+
+    def test_the_result_says_how_many_totals_were_compared(self):
+        def checked(items, lines):
+            totals = audit({"Items": rows(ITEM, items), "Lines": rows(LINE, lines)}, {"Items": ITEM_MAP, "Lines": LINE_MAP})["item_totals"]
+            return totals["compared"], totals["items_with_lines"]
+
+        self.assertEqual(checked(ITEMS, LINES), (2, 2))
+        self.assertEqual(checked(ITEMS[:1], LINES), (1, 2))
+        self.assertEqual(checked([*ITEMS, "200|Curb, extra|10|M|95|950"], LINES), (1, 2))
+        self.assertEqual(checked(ITEMS, [*LINES[:-1], "200|B10|MAT2|Concrete|50|M3||"]), (1, 2))
 
     def test_totals_on_another_cost_basis_give_one_finding_that_names_them(self):
         items = [f"{n}|Work {n}|1|M|110|110" for n in range(1, 7)]
@@ -154,11 +191,34 @@ class NoiseTests(unittest.TestCase):
             row = {**rows(LINE, LINES[:1])[0], "Notes": "", column: text}
             return [item["field"] for item in audit({"Rows": [row]}, {"Rows": LINE_MAP})["findings"] if item["rule_id"] == "R013"]
 
-        for text in ("+ night work", "+10% for rock", "+ 2 days", "+ rock (night) and 3 m"):
+        for text in ("+ night work", "+10% for rock", "+ 2 days", "+ rock (night) and 3 m", "+ M3 only", "+ haul, tipping", '+ 2 "large" valves'):
             self.assertEqual(notes(text), [], text)
             self.assertEqual(notes(text, "Description"), ["Description"], text)
-        for text in ("+A1*2", "+SUM(A1:A2)", "+cmd|' /C calc'!A0", "=1+1", "@SUM(A1)", "+Sheet2!B4", "+5*B2", "+'Other sheet'!B4"):
+        for text in ("+A1*2", "+SUM(A1:A2)", "+cmd|' /C calc'!A0", "=1+1", "@SUM(A1)", "+Sheet2!B4", "+5*B2", "+'Other sheet'!B4",
+                     "+Table1[Amount]", "+Table1[Unit Cost] * 2", "+TaxRate*2", "+10*25", "+A:A", "+ 10 % * (3 + 4)", '+A1 & " per metre"'):
             self.assertEqual(notes(text), ["Notes"], text)
+
+
+class ReviewMetricsTests(unittest.TestCase):
+    def test_rows_that_one_finding_names_count_as_affected(self):
+        lines = [*LINES[:3], *(f"200|B10|Z{n}|Idle crew {n}|0|HR|250|0" for n in range(13))]
+        sheets = {"Bob's items": rows(ITEM, [ITEMS[0], "200|Curb|0|M|95|0"]), "Lines": rows(LINE, lines)}
+        maps = {"Bob's items": ITEM_MAP, "Lines": LINE_MAP}
+        result = audit(sheets, maps)
+        metrics = result["review_metrics"]
+        self.assertEqual((metrics["finding_count"], metrics["affected_rows"], metrics["priority_rows"]), (1, 14, 14))
+        session = {"filename": "e.csv", "result": result, "dispositions": default_dispositions(result), "mappings": maps, "audit_sheets": sheets}
+        archived = build_archived_review_session("e.zip", build_review_package(session)[0])["result"]["review_metrics"]
+        self.assertEqual({name: archived[name] for name in ("affected_rows", "affected_row_percent", "priority_rows")},
+                         {name: metrics[name] for name in ("affected_rows", "affected_row_percent", "priority_rows")})
+
+    def test_rows_of_unlike_things_count_but_are_no_priority(self):
+        metrics = audit({"Rows": rows(LINE, NoiseTests.EACH)}, {"Rows": LINE_MAP})["review_metrics"]
+        self.assertEqual((metrics["finding_count"], metrics["affected_rows"], metrics["priority_rows"]), (1, 3, 0))
+
+    def test_an_evidence_text_that_only_looks_like_a_list_of_rows_is_no_row(self):
+        for text in ("x at [(1, 2)]", "x at [('A', 'b')]", "x at [(')]", "x at [('A', 2, 3), 5, (6)]", "x at [(__import__('os'), 2)]"):
+            self.assertEqual(rows_to_read([{"sheet": "S", "row": 3, "rule_id": "R015", "evidence": text}]), {("S", 3)}, text)
 
 
 class ComparisonTests(unittest.TestCase):
@@ -200,6 +260,21 @@ class WorkbookTests(unittest.TestCase):
         self.assertEqual(result["line_counts"], {"UNCHANGED": 9, "CHANGED": 0, "ADDED": 1, "REMOVED": 0})
         self.assertEqual([(item["change_type"], item["rule_id"]) for item in result["finding_changes"]],
                          [("UNCHANGED", "R018"), ("UNCHANGED", "R005"), ("ADDED", "R019")])
+
+    def test_a_finding_of_a_whole_sheet_stays_with_its_sheet(self):
+        blank_items = [[*item[:5], ""] for item in BOOK_ITEMS]
+        blank_lines = [[*line[:7], "", line[8]] for line in BOOK_LINES]
+        earlier, later = self.book(blank_items, blank_lines), self.book(BOOK_ITEMS, blank_lines)
+        changes = [
+            (item["change_type"], (item["before"] or item["after"])["sheet"]) for item in compare(earlier, later)["finding_changes"]
+            if item["rule_id"] == "R018"
+        ]
+        self.assertEqual(sorted(changes), [("REMOVED", "Items"), ("UNCHANGED", "Resource lines")])
+
+    def test_a_finding_of_a_whole_sheet_follows_a_renamed_sheet(self):
+        blank = [line.rpartition(",")[0] + "," for line in (ComparisonTests.PIPE, ComparisonTests.CREW)]
+        change, = compare(estimate(*blank), estimate(*blank, name="estimate_v2.csv"))["finding_changes"]
+        self.assertEqual((change["change_type"], change["rule_id"], change["cause"]), ("UNCHANGED", "R018", "whole file"))
 
     def test_findings_of_a_whole_sheet_pass_the_evidence_bundle(self):
         blank = [[*item[:5], ""] for item in BOOK_ITEMS]

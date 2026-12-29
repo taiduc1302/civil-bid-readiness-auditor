@@ -52,9 +52,9 @@ The result includes `review_metrics` so large estimates are not represented prim
 
 - `status`: highest operational review level implied by deterministic findings
 - `finding_count`: total findings
-- `affected_rows`: unique source rows with one or more findings
+- `affected_rows`: unique source rows with one or more findings, with the rows that a finding of R003 or R015 names in its evidence
 - `affected_row_percent`: affected rows divided by rows reviewed
-- `priority_rows`: unique rows with Critical or High findings
+- `priority_rows`: the same for Critical and High findings only
 - `summary_findings`: findings not tied to one source row
 
 The legacy 0-100 score remains for backward compatibility but is secondary to severity and affected-row metrics. Neither the score nor review metrics validate bid correctness or readiness.

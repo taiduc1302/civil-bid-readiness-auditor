@@ -194,6 +194,22 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"Rows reviewed:</strong> 1", body)
 
+    def test_the_page_says_how_many_item_totals_were_compared(self):
+        def page(rows):
+            token = "totals-test"
+            columns = ("Item", "Activity", "Description", "Quantity", "Unit", "Rate", "Amount")
+            SESSIONS[token] = {"filename": "e.csv", "created": time.monotonic(), "sheets": {
+                "E": [{**dict(zip(columns, row.split("|"))), "__source_row": str(n)} for n, row in enumerate(rows, 2)],
+            }}
+            fields = {f"map__E__{name}": column for name, column in zip(("bid_item", "activity", "description", "quantity", "unit", "rate", "amount"), columns)}
+            form = urlencode({"token": token, "include__E": "1", **fields}).encode()
+            return self.request("POST", "/audit", form, {"Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(form))})[2]
+
+        lines = ["1||Pipe|1|M|20|20", "1|A|Lay pipe|2|M|10|20", "2||Curb|1|M|5|5", "2|B|Place curb|1|M||"]
+        self.assertIn(b"Item totals compared with their lines:</strong> 1 of 2. An item is left out if", page(lines))
+        self.assertIn(b"Item totals compared with their lines:</strong> 1 of 1.</p>", page(lines[:2]))
+        self.assertNotIn(b"Item totals compared", page(["||Pipe|1|M|20|20"]))
+
     def mapping_form(self, text):
         """Upload a CSV and return what a browser submits from the untouched mapping page."""
         boundary = "----mapping-form"

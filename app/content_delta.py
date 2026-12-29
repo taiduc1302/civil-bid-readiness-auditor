@@ -251,12 +251,17 @@ def compare_by_content(earlier: dict[str, Any], later: dict[str, Any]) -> dict[s
         for line in lines:
             add("REMOVED", line, None, [])
 
+    later_name = {pair["earlier"]: pair["later"] for pair in sheet_pairs}
+
     def finding_key(side: int, finding: dict[str, Any]) -> Hashable:
-        row = finding["row"]
-        return (place[side][(finding["sheet"], row)] if row else -1, finding["rule_id"], finding["field"])
+        sheet, row = finding["sheet"], finding["row"]
+        if row:
+            return (place[side][(sheet, row)], "", finding["rule_id"], finding["field"])
+        # A finding of a whole sheet stays with that sheet, also if the sheet was renamed.
+        return (-1, sheet if side else later_name.get(sheet, sheet), finding["rule_id"], finding["field"])
 
     finding_rows = []
-    for (line, rule_id, field), old, new in _paired(earlier["result"]["findings"], later["result"]["findings"], finding_key):
+    for (line, _, rule_id, field), old, new in _paired(earlier["result"]["findings"], later["result"]["findings"], finding_key):
         old_review = None if old is None else _finding_state(earlier, old)
         new_review = None if new is None else _finding_state(later, new)
         change_type, evidence, review = classify_finding_change(_comparable(old), _comparable(new), old_review, new_review)

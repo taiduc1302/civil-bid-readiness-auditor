@@ -31,7 +31,7 @@ A pair is `CHANGED` if a value differs, otherwise `UNCHANGED`; lines without a p
 
 ## Findings and reference checks
 
-They follow their line: a finding is the same if its line, rule and field are the same, wherever the row went. Its earlier review state then stands next to the later one. `Where` says whether the line itself is new or gone (`line added`, `line removed`), whether the line exists in both versions (`same line`), or whether the finding is about the whole file. The evidence of R008, and of R003 and R015 where one finding stands for several rows, lists those rows; only their number is compared.
+They follow their line: a finding is the same if its line, rule and field are the same, wherever the row went. Its earlier review state then stands next to the later one. `Where` says whether the line itself is new or gone (`line added`, `line removed`), whether the line exists in both versions (`same line`), or whether the finding is about the whole file or a whole sheet; that of a sheet stays with its sheet, also under a new name. The evidence of R008, and of R003 and R015 where one finding stands for several rows, lists those rows; only their number is compared.
 
 A finding that compares lines with each other, such as the rate outlier R015, can change on a line that did not change, because its evidence names the median of the others.
 

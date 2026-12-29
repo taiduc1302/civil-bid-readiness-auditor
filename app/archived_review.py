@@ -15,6 +15,7 @@ import zipfile
 from collections import Counter
 from typing import Any
 
+from audit_engine import rows_to_read
 from csv_text import unguard_csv_text
 from package_preview import inspect_review_package_members
 from review_package import verify_review_package
@@ -119,12 +120,8 @@ def build_archived_review_session(package_filename: str, data: bytes) -> dict[st
 
     counts = Counter(str(item.get("severity", "")) for item in findings)
     score = max(0, 100 - sum(_SEVERITY_WEIGHT.get(str(item.get("severity", "")), 0) for item in findings))
-    affected = {(str(item.get("sheet", "")), int(item.get("row", 0))) for item in findings if int(item.get("row", 0)) > 0}
-    priority = {
-        (str(item.get("sheet", "")), int(item.get("row", 0)))
-        for item in findings
-        if int(item.get("row", 0)) > 0 and item.get("severity") in ("Critical", "High")
-    }
+    affected = rows_to_read(findings)
+    priority = rows_to_read([item for item in findings if item["severity"] in ("Critical", "High")])
     rows_reviewed = _int_value(full.get("rows_reviewed", 0), "rows reviewed")
     affected_percent = round((len(affected) / rows_reviewed * 100), 2) if rows_reviewed else 0.0
     review_metrics = {

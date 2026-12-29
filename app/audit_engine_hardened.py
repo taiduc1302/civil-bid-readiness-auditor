@@ -7,6 +7,7 @@ to each rule's semantic level.
 """
 from __future__ import annotations
 
+import ast
 import csv
 import io
 import re
@@ -85,22 +86,45 @@ def _duplicate_context(values: dict[str, str]) -> tuple[str, str, str, str]:
 Row = tuple[str, int, dict[str, str], dict[str, str]]
 _TWELVE_DIGITS = Context(prec=12)  # a spreadsheet stores 0.1 + 0.2 as 0.30000000000000004
 MOST_TOTALS = 5  # from this many item totals on, a difference in most of them has one cause
-# What a spreadsheet could calculate after a "+": a function, a cell, a program call or another sheet.
-_CALCULATES = re.compile(r"\w\(|[-+*/^&(,<>=]\s*\$?[a-z]{1,3}\$?\d+\b|\||\S!\$?[a-z]", re.IGNORECASE)
+# A text after a "+" that holds a function, a program call or another sheet could be calculated.
+_CALLS = re.compile(r"\w\(|\||\S!\$?[a-z]", re.IGNORECASE)
+_QUOTED_OR_BRACKETS = re.compile(r'"[^"]*"|\[[^\]]*\]')
+_TWO_WORDS = re.compile(r"[^-+*/^&(<>=:\s]\s+[^-+*/^&()%<>=:\s]")
+_NAMED_ROWS = re.compile(r"(?s).* at (\[\(.*\)\])")
 
 
 def _looks_like_formula(text: str, mapped: bool) -> bool:
     """A note in a column that is not mapped may begin with a plus sign and mean "and"."""
     if not _legacy._safe_formula_text(text):
         return False
-    return mapped or not text.lstrip().startswith("+") or _CALCULATES.search(text) is not None
+    if mapped or not text.lstrip().startswith("+") or _CALLS.search(text):
+        return True
+    # Two words with no operator between them are a note; no spreadsheet calculates them.
+    return not _TWO_WORDS.search(_QUOTED_OR_BRACKETS.sub("x", text))
+
+
+def rows_to_read(findings: list[dict[str, Any]]) -> set[tuple[str, int]]:
+    """Sheet and row of every finding, with the rows that R003 and R015 only name in the evidence."""
+    rows = {(finding["sheet"], finding["row"]) for finding in findings if finding["row"] > 0}
+    for finding in findings:
+        named = _NAMED_ROWS.fullmatch(finding["evidence"]) if finding["rule_id"] in ("R003", "R015") else None
+        try:
+            places = ast.literal_eval(named[1]) if named else []
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            continue
+        rows.update(
+            place for place in places
+            if isinstance(place, tuple) and len(place) == 2 and isinstance(place[0], str) and isinstance(place[1], int)
+        )
+    return rows
 
 
 def _items_with_lines(rows: list[Row]) -> list[tuple[str, Row, list[Row]]]:
     """Items with one row for the whole item and rows with an activity or a resource below it.
 
-    Two rows without an activity leave open which one is the total. In a sheet where most
-    items have no such row, it is a line whose activity is missing, and no total.
+    Two rows without an activity leave open which one is the total, unless they stand in
+    different sheets and give one amount. In a sheet where most items have no such row,
+    it is a line whose activity is missing, and no total.
     """
     heads: dict[str, list[Row]] = defaultdict(list)
     lines: dict[str, list[Row]] = defaultdict(list)
@@ -108,11 +132,16 @@ def _items_with_lines(rows: list[Row]) -> list[tuple[str, Row, list[Row]]]:
         item, *rest = _duplicate_context(row[3])
         if item:
             (lines if any(rest) else heads)[item].append(row)
-    single = {item: own[0] for item, own in heads.items() if len(own) == 1 and item in lines}
     items_of_sheet: dict[str, set[str]] = defaultdict(set)
     for item, own in lines.items():
         for row in own:
             items_of_sheet[row[0]].add(item)
+    single: dict[str, Row] = {}
+    for item, own in heads.items():
+        filled = [row for row in own if row[3].get("amount", "").strip()]
+        one_amount = len({_legacy.number(row[3]["amount"]) for row in filled}) == 1 and len({row[0] for row in own}) == len(own)
+        if item in lines and (len(own) == 1 or one_amount):
+            single[item] = own[0] if len(own) == 1 else min(filled, key=lambda row: row[0] in items_of_sheet)
     with_total = {
         sheet: sum(item in single and single[item][0] == sheet for item in items) * 2 > len(items)
         for sheet, items in items_of_sheet.items()
@@ -128,23 +157,33 @@ def _line_amount(values: dict[str, str]) -> Decimal | None:
     return None if qty is None or rate is None else qty * rate
 
 
-def _difference_from_lines(total: Decimal, lines: list[Row]) -> tuple[int, Decimal] | None:
-    """Number and sum of the lines if the total is not their sum; a line without a price leaves it open.
+def _is_sum(total: Decimal, amounts: list[Decimal]) -> bool:
+    """Every line and the total may be rounded to a cent."""
+    return abs(total - sum(amounts)) <= Decimal("0.005") * (len(amounts) + 1)
 
-    A row with an activity and no resource can be the total of its activity or one more
-    line, so the item total may be the sum with or without such rows.
+
+def _possible_lines(lines: list[Row]) -> list[list[Decimal]]:
+    """The amounts that the total of an item may add up; none if a line has no price.
+
+    A row with an activity and no resource is the total of its activity if it equals the
+    resources of the activity, and never counts beside them. If it does not, it can be a
+    wrong total or one more line, so the item total may be the sum with or without it.
     """
-    amounts = [(values, _line_amount(values)) for _, _, _, values in lines]
-    if any(amount is None for _, amount in amounts):
-        return None
-    contexts = [_duplicate_context(values) for values, _ in amounts]
-    with_resources = {activity for _, activity, *resource in contexts if any(resource)}
-    below = [amount for (_, amount), (_, activity, *resource) in zip(amounts, contexts) if any(resource) or activity not in with_resources]
-    sums = [(len(part), sum(part, Decimal("0"))) for part in ([amount for _, amount in amounts], below)]
-    # Every line and the total may be rounded to a cent.
-    if any(abs(total - value) <= Decimal("0.005") * (count + 1) for count, value in sums):
-        return None
-    return min(sums, key=lambda entry: abs(total - entry[1]))
+    rows = [(*_duplicate_context(values)[1:], _line_amount(values)) for _, _, _, values in lines]
+    if any(row[-1] is None for row in rows):
+        return []
+    resources: dict[str, list[Decimal]] = defaultdict(list)
+    alone: dict[str, list[Decimal]] = defaultdict(list)
+    for activity, *resource, amount in rows:
+        (resources if any(resource) else alone)[activity].append(amount)
+    every, below = [], []
+    for activity, *resource, amount in rows:
+        if any(resource) or activity not in resources:
+            below.append(amount)
+        elif any(_is_sum(total, resources[activity]) for total in (amount, sum(alone[activity]))):
+            continue
+        every.append(amount)
+    return [every, below]
 
 
 def _conflict_context(values: dict[str, str]) -> tuple[str, str, str]:
@@ -269,21 +308,24 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
         add("High", "R018", sheet, 0, "amount", "The mapped Amount column has no amount at all.", f"{count} row{'s' if count > 1 else ''} with a quantity and a rate, none with an amount", "Map the column that holds the amounts, or save the workbook with its calculated values.")
 
     compared: Counter[str] = Counter()
+    items_with_lines = {context[0] for *_, values in all_rows if any((context := _duplicate_context(values))[1:]) and context[0]}
     differing: dict[str, list[tuple[str, int, Decimal, int, Decimal]]] = defaultdict(list)
     for item, (sheet, row, _, values), lines in items:
         total = _legacy.number(values.get("amount"))
-        if total is None:
+        possible = _possible_lines(lines)
+        if total is None or not possible:
             continue
         compared[sheet] += 1
-        if difference := _difference_from_lines(total, lines):
-            differing[sheet].append((item, row, total, *difference))
+        if not any(_is_sum(total, amounts) for amounts in possible):
+            nearest = min(possible, key=lambda amounts: abs(total - sum(amounts)))
+            differing[sheet].append((item, row, total, len(nearest), sum(nearest, Decimal("0"))))
     for sheet, totals in differing.items():
         if compared[sheet] >= MOST_TOTALS and len(totals) * 2 > compared[sheet]:
-            add("High", "R019", sheet, 0, "amount", "Most item totals of this sheet are not the sum of their lines.", f"{len(totals)} of {compared[sheet]} item totals differ: {', '.join(item for item, *_ in totals)}", "Check that both columns hold the same kind of price, for example cost and not cost with markup, and that no sheet of lines is missing or chosen twice.")
+            add("High", "R019", sheet, 0, "amount", "Most item totals of this sheet are not the sum of their lines.", f"{len(totals)} of {compared[sheet]} item totals differ: {', '.join(item for item, *_ in totals)}", "Check that both columns hold the same kind of price, for example cost and not cost with markup, that no sheet of lines is missing or chosen twice, and that no activity total is added to its own lines.")
             continue
         for item, row, total, count, value in totals:
             total, value = _TWELVE_DIGITS.plus(total), _TWELVE_DIGITS.plus(value)
-            add("High", "R019", sheet, row, "amount", "Item total is not the sum of its lines.", f"item {item}: total {total}; sum of its {count} line{'s' if count > 1 else ''} {value}; difference {_TWELVE_DIGITS.subtract(total, value)}", "Look for a line that is missing, doubled or changed after the total was made.")
+            add("High", "R019", sheet, row, "amount", "Item total is not the sum of its lines.", f"item {item}: total {total}; sum of its {count} line{'s' if count > 1 else ''} {value}; difference {_TWELVE_DIGITS.subtract(total, value)}", "Look for a line that is missing, doubled or changed after the total was made, or an activity total that is added to its own lines.")
 
     for key, locations in duplicate_keys.items():
         if len(locations) > 1:
@@ -344,10 +386,9 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
 
     counts = Counter(finding.severity for finding in findings)
     score = max(0, 100 - sum(SEVERITY_WEIGHT[finding.severity] for finding in findings))
-    affected_locations = {(finding.sheet, finding.row) for finding in findings if finding.row > 0}
-    priority_locations = {(finding.sheet, finding.row) for finding in findings if finding.row > 0 and finding.severity in ("Critical", "High")}
+    as_rows = [finding.to_dict() for finding in findings]
     rows_reviewed = len(all_rows)
-    affected_rows = len(affected_locations)
+    affected_rows = len(rows_to_read(as_rows))
     affected_percent = round((affected_rows / rows_reviewed * 100), 2) if rows_reviewed else 0.0
     if counts.get("Critical", 0):
         review_status = "Critical review required"
@@ -364,15 +405,16 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
         "finding_count": len(findings),
         "affected_rows": affected_rows,
         "affected_row_percent": affected_percent,
-        "priority_rows": len(priority_locations),
+        "priority_rows": len(rows_to_read([finding for finding in as_rows if finding["severity"] in ("Critical", "High")])),
         "summary_findings": sum(1 for finding in findings if finding.row == 0),
     }
     return {
-        "findings": [finding.to_dict() for finding in findings],
+        "findings": as_rows,
         "counts": {severity: counts.get(severity, 0) for severity in ("Critical", "High", "Medium", "Low")},
         "score": score,
         "rows_reviewed": rows_reviewed,
         "sheets_reviewed": sorted(sheets),
         "review_metrics": review_metrics,
+        "item_totals": {"compared": sum(compared.values()), "items_with_lines": len(items_with_lines)},
         "score_explanation": "Legacy review-status score: 100 minus 20 per Critical, 10 per High, 5 per Medium, and 2 per Low finding; never below 0. Use affected-row and severity metrics as the primary review indicators. Neither measure validates bid correctness or readiness.",
     }
