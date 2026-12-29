@@ -2,6 +2,7 @@
 
 Both sides come from verified version 2 review packages. A line is recognised by item,
 activity, resource, description and unit; quantity, rate and amount are its values.
+A line that finds no partner is the same with another unit if nothing else fits it.
 Findings and reference checks follow their line. Nothing is audited again or judged.
 """
 from __future__ import annotations
@@ -141,6 +142,18 @@ def _match_lines(earlier: list[Line], later: list[Line], fields: tuple[str, ...]
     return sorted(matches)
 
 
+def _match_other_units(earlier: list[Line], later: list[Line], fields: tuple[str, ...], matches: list[Match]) -> list[Match]:
+    """Pair lines that are left over and differ in their unit, if there is one such line on each side."""
+    names = [field for field in fields if field != "unit"]
+    left: dict[tuple[str, ...], tuple[list[int], list[int]]] = defaultdict(lambda: ([], []))
+    for side, lines in enumerate((earlier, later)):
+        taken = {match[side] for match in matches}
+        for index, name in enumerate(_identities(lines, names)):
+            if index not in taken and normalize_name(lines[index]["description"]):
+                left[name][side].append(index)
+    return [(old[0], new[0], False) for old, new in left.values() if len(old) == len(new) == 1]
+
+
 def _moved(matches: list[Match]) -> set[int]:
     """Earlier indexes of the lines outside the longest run that kept its order."""
     ends: list[int] = []  # the smallest later index that ends a run of each length
@@ -162,8 +175,8 @@ def _moved(matches: list[Match]) -> set[int]:
 
 
 def _comparable(finding: dict[str, Any] | None) -> dict[str, Any] | None:
-    """R008 lists the rows of all repeats; when lines shift, only their number says something."""
-    if finding is None or finding["rule_id"] != "R008":
+    """Some rules list several rows; when lines shift, only their number says something."""
+    if finding is None or finding["rule_id"] not in ("R003", "R008", "R015"):
         return finding
     places = _DUPLICATE_PLACES.fullmatch(finding["evidence"])
     if not places:
@@ -216,6 +229,7 @@ def compare_by_content(earlier: dict[str, Any], later: dict[str, Any]) -> dict[s
         })
         old_lines, new_lines = sheets[0].pop(old_name), sheets[1].pop(new_name)
         matches = _match_lines(old_lines, new_lines, fields)
+        matches = sorted(matches + _match_other_units(old_lines, new_lines, fields, matches))
         moved = _moved(matches)
         partner = {new: (old, uncertain) for old, new, uncertain in matches}
         for index, line in enumerate(new_lines):
@@ -223,7 +237,8 @@ def compare_by_content(earlier: dict[str, Any], later: dict[str, Any]) -> dict[s
                 add("ADDED", None, line, [])
                 continue
             old, uncertain = partner[index]
-            changed = [field for field in VALUE_FIELDS if field in fields and _value_key(old_lines[old][field]) != _value_key(line[field])]
+            changed = ["unit"] if _identity_key("unit", old_lines[old]) != _identity_key("unit", line) else []
+            changed += [field for field in VALUE_FIELDS if field in fields and _value_key(old_lines[old][field]) != _value_key(line[field])]
             add("CHANGED" if changed else "UNCHANGED", old_lines[old], line, changed, old in moved, uncertain)
         kept = {old for old, _, _ in matches}
         for index, line in enumerate(old_lines):

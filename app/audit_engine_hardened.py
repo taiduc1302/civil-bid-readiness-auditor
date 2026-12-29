@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from collections import Counter, defaultdict
-from decimal import Decimal
+from decimal import Context, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +81,72 @@ def _duplicate_context(values: dict[str, str]) -> tuple[str, str, str, str]:
     return tuple(_legacy.normalize_name(values.get(field)) for field in ("bid_item", "activity", "resource_type", "resource_code"))
 
 
+# One row that was read: sheet, row number, all its columns, its mapped fields.
+Row = tuple[str, int, dict[str, str], dict[str, str]]
+_TWELVE_DIGITS = Context(prec=12)  # a spreadsheet stores 0.1 + 0.2 as 0.30000000000000004
+MOST_TOTALS = 5  # from this many item totals on, a difference in most of them has one cause
+# What a spreadsheet could calculate after a "+": a function, a cell, a program call or another sheet.
+_CALCULATES = re.compile(r"\w\(|[-+*/^&(,<>=]\s*\$?[a-z]{1,3}\$?\d+\b|\||\S!\$?[a-z]", re.IGNORECASE)
+
+
+def _looks_like_formula(text: str, mapped: bool) -> bool:
+    """A note in a column that is not mapped may begin with a plus sign and mean "and"."""
+    if not _legacy._safe_formula_text(text):
+        return False
+    return mapped or not text.lstrip().startswith("+") or _CALCULATES.search(text) is not None
+
+
+def _items_with_lines(rows: list[Row]) -> list[tuple[str, Row, list[Row]]]:
+    """Items with one row for the whole item and rows with an activity or a resource below it.
+
+    Two rows without an activity leave open which one is the total. In a sheet where most
+    items have no such row, it is a line whose activity is missing, and no total.
+    """
+    heads: dict[str, list[Row]] = defaultdict(list)
+    lines: dict[str, list[Row]] = defaultdict(list)
+    for row in rows:
+        item, *rest = _duplicate_context(row[3])
+        if item:
+            (lines if any(rest) else heads)[item].append(row)
+    single = {item: own[0] for item, own in heads.items() if len(own) == 1 and item in lines}
+    items_of_sheet: dict[str, set[str]] = defaultdict(set)
+    for item, own in lines.items():
+        for row in own:
+            items_of_sheet[row[0]].add(item)
+    with_total = {
+        sheet: sum(item in single and single[item][0] == sheet for item in items) * 2 > len(items)
+        for sheet, items in items_of_sheet.items()
+    }
+    return [(item, head, lines[item]) for item, head in single.items() if with_total.get(head[0], True)]
+
+
+def _line_amount(values: dict[str, str]) -> Decimal | None:
+    """The amount of a line, or quantity times rate where the amount is blank."""
+    if values.get("amount", "").strip():
+        return _legacy.number(values["amount"])
+    qty, rate = _legacy.number(values.get("quantity")), _legacy.number(values.get("rate"))
+    return None if qty is None or rate is None else qty * rate
+
+
+def _difference_from_lines(total: Decimal, lines: list[Row]) -> tuple[int, Decimal] | None:
+    """Number and sum of the lines if the total is not their sum; a line without a price leaves it open.
+
+    A row with an activity and no resource can be the total of its activity or one more
+    line, so the item total may be the sum with or without such rows.
+    """
+    amounts = [(values, _line_amount(values)) for _, _, _, values in lines]
+    if any(amount is None for _, amount in amounts):
+        return None
+    contexts = [_duplicate_context(values) for values, _ in amounts]
+    with_resources = {activity for _, activity, *resource in contexts if any(resource)}
+    below = [amount for (_, amount), (_, activity, *resource) in zip(amounts, contexts) if any(resource) or activity not in with_resources]
+    sums = [(len(part), sum(part, Decimal("0"))) for part in ([amount for _, amount in amounts], below)]
+    # Every line and the total may be rounded to a cent.
+    if any(abs(total - value) <= Decimal("0.005") * (count + 1) for count, value in sums):
+        return None
+    return min(sums, key=lambda entry: abs(total - entry[1]))
+
+
 def _conflict_context(values: dict[str, str]) -> tuple[str, str, str]:
     """Scope context used by R009/R010 without hiding conflicts behind Resource Code."""
     return tuple(_legacy.normalize_name(values.get(field)) for field in ("bid_item", "activity", "resource_type"))
@@ -97,6 +164,7 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
 
     all_rows: list[tuple[str, int, dict[str, str], dict[str, str]]] = []
     missing_mappings: list[str] = []
+    columns_of_sheet: dict[str, set[str]] = {}
     for sheet, rows in sheets.items():
         headers = [header for header in list(rows[0]) if not header.startswith("__")] if rows else []
         detected = column_map(headers)
@@ -108,6 +176,7 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
         if missing:
             missing_mappings.append(f"{sheet}: {', '.join(missing)}")
             continue
+        columns_of_sheet[sheet] = set(map_for_sheet.values())
         for index, original in enumerate(rows, start=2):
             source_row = int(original.get("__source_row", index))
             canonical = {field: original.get(column, "") for field, column in map_for_sheet.items()}
@@ -121,7 +190,18 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
     duplicate_keys: dict[tuple[Any, ...], list[tuple[str, int]]] = defaultdict(list)
     category_amounts: Counter[str] = Counter()
     total_amount = Decimal("0")
+    items = _items_with_lines(all_rows)
+    zero_lines: dict[tuple[str, int], list[tuple[str, int]]] = {}
+    for _, (sheet, row, _, values), lines in items:
+        if _legacy.number(values.get("quantity")) == 0:
+            zero_lines[(sheet, row)] = [line[:2] for line in lines if _legacy.number(line[3].get("quantity")) == 0]
+    named_at_item = {place for places in zero_lines.values() for place in places}
+    sheets_with_amounts = {sheet for sheet, _, _, values in all_rows if values.get("amount", "").strip()}
+    item_totals = {(head[0], head[1]) for _, head, _ in items}
+    sheets_with_totals = {head[0] for _, head, _ in items if head[3].get("amount", "").strip()}
+    without_amount: Counter[str] = Counter()
     for sheet, row, original, values in all_rows:
+        mapped_columns = columns_of_sheet[sheet]
         desc = values.get("description", "").strip()
         qty = _legacy.number(values.get("quantity"))
         rate = _legacy.number(values.get("rate"))
@@ -132,8 +212,10 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
             add("Critical", "R001", sheet, row, "description", "Description is blank.", "", "Supply an item description and confirm scope with a reviewer.")
         if qty is None:
             add("High", "R002", sheet, row, "quantity", "Quantity is blank or nonnumeric.", values.get("quantity", ""), "Enter or verify the quantity.")
-        elif qty == 0:
-            add("High", "R003", sheet, row, "quantity", "Quantity is zero.", qty, "Confirm zero is intentional or correct it.")
+        elif qty == 0 and (sheet, row) not in named_at_item:
+            below = zero_lines.get((sheet, row))
+            evidence = f"{qty}; so have the lines of this item at {below}" if below else qty
+            add("High", "R003", sheet, row, "quantity", "Quantity is zero.", evidence, "Confirm zero is intentional or correct it.")
         elif qty < 0:
             add("High", "R006", sheet, row, "quantity", "Quantity is negative.", qty, "Confirm credit/return treatment with a reviewer.")
         if not unit:
@@ -153,10 +235,17 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
             category = _legacy.normalize_name(values.get("category"))
             if category and amount > 0:
                 category_amounts[category] += amount
+        elif "amount" in values and not values["amount"].strip():
+            if qty and rate and sheet not in sheets_with_amounts:
+                without_amount[sheet] += 1
+            elif qty and rate:
+                add("High", "R018", sheet, row, "amount", "Amount is blank.", f"{qty} × {rate} = {qty * rate}; amount blank", "Enter the amount; the sum of this column is too low without it.")
+            elif (sheet, row) in item_totals and sheet in sheets_with_totals:
+                add("High", "R018", sheet, row, "amount", "Amount is blank.", "item total blank; other items of this sheet have one", "Enter the amount; the sum of this column is too low without it.")
         for field, value in original.items():
             if field.startswith("__"):
                 continue
-            if _legacy._safe_formula_text(value):
+            if _looks_like_formula(value, field in mapped_columns):
                 add("Low", "R013", sheet, row, field, "Text starts with a formula-like character.", value, "Preserve as text and review before spreadsheet export.")
         if desc:
             duplicate_context = _duplicate_context(values)
@@ -175,6 +264,26 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
                 add("High", "R016", sheet, row, "markup_pct", "Markup of -100% has no defined margin conversion.", f"markup {markup}; margin {margin}", "Correct or clear the markup/margin values before review.")
             elif abs((markup / denominator) - margin) > Decimal("0.001"):
                 add("High", "R012", sheet, row, "markup_pct/margin_pct", "Markup and margin values do not match the standard conversion.", f"markup {markup}; margin {margin}", "Verify labels and calculation with a reviewer.")
+
+    for sheet, count in without_amount.items():
+        add("High", "R018", sheet, 0, "amount", "The mapped Amount column has no amount at all.", f"{count} row{'s' if count > 1 else ''} with a quantity and a rate, none with an amount", "Map the column that holds the amounts, or save the workbook with its calculated values.")
+
+    compared: Counter[str] = Counter()
+    differing: dict[str, list[tuple[str, int, Decimal, int, Decimal]]] = defaultdict(list)
+    for item, (sheet, row, _, values), lines in items:
+        total = _legacy.number(values.get("amount"))
+        if total is None:
+            continue
+        compared[sheet] += 1
+        if difference := _difference_from_lines(total, lines):
+            differing[sheet].append((item, row, total, *difference))
+    for sheet, totals in differing.items():
+        if compared[sheet] >= MOST_TOTALS and len(totals) * 2 > compared[sheet]:
+            add("High", "R019", sheet, 0, "amount", "Most item totals of this sheet are not the sum of their lines.", f"{len(totals)} of {compared[sheet]} item totals differ: {', '.join(item for item, *_ in totals)}", "Check that both columns hold the same kind of price, for example cost and not cost with markup, and that no sheet of lines is missing or chosen twice.")
+            continue
+        for item, row, total, count, value in totals:
+            total, value = _TWELVE_DIGITS.plus(total), _TWELVE_DIGITS.plus(value)
+            add("High", "R019", sheet, row, "amount", "Item total is not the sum of its lines.", f"item {item}: total {total}; sum of its {count} line{'s' if count > 1 else ''} {value}; difference {_TWELVE_DIGITS.subtract(total, value)}", "Look for a line that is missing, doubled or changed after the total was made.")
 
     for key, locations in duplicate_keys.items():
         if len(locations) > 1:
@@ -197,12 +306,20 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
                 add("Medium", "R014", "Summary", 0, "category", "One category exceeds 80% of supplied amount.", f"{category}: {value / total_amount:.1%}", "Check concentration and category classification.")
 
     rate_peers: dict[tuple[str, str], list[tuple[str, int, Decimal]]] = defaultdict(list)
+    # EA stands for a bar, a night or a whole structure; only the prices of one thing say that one is wrong.
+    lowest: dict[tuple[str, str], Decimal] = {}
+    highest: dict[tuple[str, str], Decimal] = {}
+    things_of_row: dict[tuple[str, int], list[tuple[str, str]]] = {}
     for sheet, row, _, values in all_rows:
         rate = _legacy.number(values.get("rate"))
         peer = _legacy._peer_key(values)
         # A lump sum prices one whole scope, so two of them say nothing about each other.
         if rate is not None and rate > 0 and peer[0] not in ("", "ls"):
             rate_peers[peer].append((sheet, row, rate))
+            if peer[0] == "ea":
+                things_of_row[(sheet, row)] = [(field, name) for field in ("resource_code", "description") if (name := _legacy.normalize_name(values.get(field)))]
+                for thing in things_of_row[(sheet, row)]:
+                    lowest[thing], highest[thing] = min(rate, lowest.get(thing, rate)), max(rate, highest.get(thing, rate))
     for (unit, resource_class), peers in rate_peers.items():
         if len(peers) < 4:
             continue
@@ -211,9 +328,18 @@ def audit(sheets: dict[str, list[dict[str, str]]], mappings: dict[str, dict[str,
         median = (positive_rates[midpoint - 1] + positive_rates[midpoint]) / 2 if len(positive_rates) % 2 == 0 else positive_rates[midpoint]
         if median <= 0:
             continue
-        for sheet, row, rate in peers:
-            if rate > median * 10 or rate < median / 10:
-                peer_label = f"unit {unit}" + (f", class {resource_class}" if resource_class else "")
+        peer_label = f"unit {unit}" + (f", class {resource_class}" if resource_class else "")
+        outliers = [(sheet, row, rate) for sheet, row, rate in peers if rate > median * 10 or rate < median / 10]
+        unlike = [
+            (sheet, row, rate) for sheet, row, rate in outliers if unit == "ea" and not any(
+                rate > lowest[thing] * 10 or rate < highest[thing] / 10 for thing in things_of_row[(sheet, row)])
+        ]
+        together = {entry[:2] for entry in unlike} if len(unlike) > 1 else set()
+        for sheet, row, rate in outliers:
+            if (sheet, row) in together:
+                if (sheet, row) == unlike[0][:2]:
+                    add("Medium", "R015", sheet, row, "rate", "Several EA rates are order-of-magnitude outliers versus comparable rows in this file.", f"rates {', '.join(str(entry[2]) for entry in unlike)}; peer median {median}; {peer_label} at {[entry[:2] for entry in unlike]}", "EA can stand for unlike things. Read the rows once for decimal placement and source rate. This is not a correctness judgement.")
+            else:
                 add("Medium", "R015", sheet, row, "rate", "Rate is an order-of-magnitude outlier versus comparable rows in this file.", f"rate {rate}; peer median {median}; {peer_label}", "Check units, decimal placement, resource/category class, and source rate. This is not a correctness judgement.")
 
     counts = Counter(finding.severity for finding in findings)

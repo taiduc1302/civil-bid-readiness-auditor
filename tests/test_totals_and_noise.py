@@ -1,0 +1,181 @@
+"""Item totals, blank amounts and fewer findings for one cause; all data is invented."""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+
+from audit_engine import audit
+from test_content_delta import compare, estimate, lines_of
+
+ITEM = ("Item", "Work", "Qty", "Unit", "Rate", "Amount")
+LINE = ("Item", "Activity", "Code", "Description", "Qty", "Unit", "Rate", "Amount")
+ITEM_MAP = {"bid_item": "Item", "description": "Work", "quantity": "Qty", "unit": "Unit", "rate": "Rate", "amount": "Amount"}
+LINE_MAP = {**ITEM_MAP, "description": "Description", "activity": "Activity", "resource_code": "Code"}
+ITEMS = ["100|Storm pipe|120|M|207|24840", "200|Curb|400|M|95|38000"]
+LINES = [
+    "100|A10|LAB1|Pipe crew|40|HR|300|12000", "100|A10|MAT1|Pipe|120|M|100|12000", "100|A10|TAX|Tax 7%|12000|$|0.07|840",
+    "200|B10|LAB2|Curb crew|100|HR|280|28000", "200|B10|MAT2|Concrete|50|M3|200|10000",
+]
+
+
+def rows(columns, texts):
+    return [dict(zip(columns, text.split("|"))) for text in texts]
+
+
+def found(items=ITEMS, lines=LINES, *rules):
+    """The findings of an item sheet audited together with its resource lines."""
+    result = audit({"Items": rows(ITEM, items), "Lines": rows(LINE, lines)}, {"Items": ITEM_MAP, "Lines": LINE_MAP})
+    return [item for item in result["findings"] if not rules or item["rule_id"] in rules]
+
+
+def places(findings):
+    return [(item["rule_id"], item["sheet"], item["row"]) for item in findings]
+
+
+def one_sheet(*texts):
+    return [item for item in audit({"Rows": rows(LINE, texts)}, {"Rows": LINE_MAP})["findings"] if item["rule_id"] in ("R018", "R019")]
+
+
+class ItemTotalTests(unittest.TestCase):
+    def test_a_total_that_equals_its_lines_gives_nothing(self):
+        self.assertEqual(found(), [])
+
+    def test_a_total_that_differs_from_its_lines_is_found(self):
+        finding, = found([ITEMS[0], "200|Curb|400|M|96|38400"])
+        self.assertEqual((finding["rule_id"], finding["severity"], finding["sheet"], finding["row"], finding["field"]), ("R019", "High", "Items", 3, "amount"))
+        self.assertEqual(finding["evidence"], "item 200: total 38400; sum of its 2 lines 38000; difference 400")
+
+    def test_a_deleted_line_is_found(self):
+        self.assertEqual(places(found(ITEMS, LINES[:-1])), [("R019", "Items", 3)])
+
+    def test_cents_lost_by_rounding_each_line_are_no_difference(self):
+        lines = [f"100|A10|M{n}|Part {n}|1|M|1.004|1.00" for n in range(9)]
+        self.assertEqual(found(["100|Parts|1|M|9.04|9.04"], lines, "R019"), [])
+        self.assertEqual(len(found(["100|Parts|1|M|9.10|9.10"], lines, "R019")), 1)
+
+    def test_a_blank_line_amount_counts_as_quantity_times_rate(self):
+        lines = [*LINES[:-1], "200|B10|MAT2|Concrete|50|M3|200|"]
+        self.assertEqual(places(found(ITEMS, lines)), [("R018", "Lines", 6)])
+
+    def test_an_item_with_a_line_without_a_price_is_not_compared(self):
+        lines = [*LINES[:-1], "200|B10|MAT2|Concrete|50|M3||"]
+        self.assertEqual(places(found(ITEMS, lines)), [("R004", "Lines", 6)])
+
+    def test_totals_above_their_lines_in_one_sheet(self):
+        head = "100|||Storm pipe|120|M|207|24840"
+        self.assertEqual(one_sheet(head, *LINES[:3]), [])
+        self.assertEqual(places(one_sheet(head, *LINES[:2])), [("R019", "Rows", 2)])
+
+    def test_activity_totals_are_not_counted_twice(self):
+        rows_with_subtotals = ["100|||Storm pipe|120|M|207|24840", "100|A10||Lay pipe|120|M|207|24840", *LINES[:3]]
+        self.assertEqual(one_sheet(*rows_with_subtotals), [])
+        rows_with_subtotals[0] = "100|||Storm pipe|120|M|208|24960"
+        self.assertEqual(places(one_sheet(*rows_with_subtotals)), [("R019", "Rows", 2)])
+
+    def test_one_line_without_an_activity_is_no_total(self):
+        self.assertEqual(one_sheet(*LINES, "200|||Traffic control|1|LS|5000|5000", "300|C10|X|Seed|10|M2|5|50"), [])
+
+    def test_two_rows_that_could_be_the_total_are_not_judged(self):
+        self.assertEqual(found([*ITEMS, "200|Curb, extra|10|M|95|950"], LINES, "R019"), [])
+
+    def test_totals_on_another_cost_basis_give_one_finding_that_names_them(self):
+        items = [f"{n}|Work {n}|1|M|110|110" for n in range(1, 7)]
+        lines = [f"{n}|A|C{n}|Part {n}|1|M|100|100" for n in range(1, 7)]
+        finding, = found(items, lines)
+        self.assertEqual((finding["rule_id"], finding["sheet"], finding["row"]), ("R019", "Items", 0))
+        self.assertEqual(finding["evidence"], "6 of 6 item totals differ: 1, 2, 3, 4, 5, 6")
+        items[3:] = [f"{n}|Work {n}|1|M|100|100" for n in range(4, 7)]
+        self.assertEqual(places(found(items, lines)), [("R019", "Items", 2), ("R019", "Items", 3), ("R019", "Items", 4)])
+
+
+class BlankAmountTests(unittest.TestCase):
+    def test_a_blank_amount_is_found(self):
+        finding, = found([ITEMS[0], "200|Curb|400|M|95|"])
+        self.assertEqual((finding["rule_id"], finding["severity"], finding["sheet"], finding["row"]), ("R018", "High", "Items", 3))
+        self.assertEqual(finding["evidence"], "400 × 95 = 38000; amount blank")
+
+    def test_a_blank_total_without_a_rate_is_found_too(self):
+        self.assertEqual(places(found([ITEMS[0], "200|Curb|400|M||"])), [("R004", "Items", 3), ("R018", "Items", 3)])
+
+    def test_headings_without_any_total_are_no_blank_totals(self):
+        self.assertEqual(found(["100|Storm pipe||||", "200|Curb||||"], LINES, "R018"), [])
+
+    def test_a_column_that_is_blank_from_top_to_bottom_gives_one_finding(self):
+        finding, = one_sheet(*(line.rpartition("|")[0] + "|" for line in LINES))
+        self.assertEqual((finding["rule_id"], finding["row"], finding["evidence"]), ("R018", 0, "5 rows with a quantity and a rate, none with an amount"))
+
+    def test_no_amount_column_and_no_price_give_no_blank_amount(self):
+        self.assertEqual(audit({"Rows": rows(LINE[:-1], LINES)}, {"Rows": {**LINE_MAP, "amount": ""}})["findings"], [])
+        self.assertEqual(one_sheet(*LINES, "300|C10|X|Seed|0|M2|5|", "300|C10|Y|Sod|10|M2||"), [])
+
+
+class NoiseTests(unittest.TestCase):
+    def outliers(self, *lines):
+        return [item for item in audit({"Rows": rows(LINE, lines)}, {"Rows": LINE_MAP})["findings"] if item["rule_id"] == "R015"]
+
+    EACH = [f"1|A|C{n}|Thing {n}|1|EA|{rate}|{rate}" for n, rate in enumerate((90, 100, 110, 120, 5000, 9000, 2))]
+
+    def test_unlike_things_counted_as_each_give_one_finding_that_names_every_row(self):
+        finding, = self.outliers(*self.EACH)
+        self.assertEqual((finding["severity"], finding["row"]), ("Medium", 6))
+        self.assertEqual(finding["evidence"], "rates 5000, 9000, 2; peer median 110; unit ea at [('Rows', 6), ('Rows', 7), ('Rows', 8)]")
+
+    def test_a_wrong_price_of_a_thing_that_is_priced_elsewhere_stands_alone(self):
+        slip = self.outliers(*self.EACH, "2|B|C1|Thing 1|1|EA|10000|10000")
+        self.assertEqual([item["row"] for item in slip], [6, 9])
+        self.assertIn("rate 10000", slip[1]["evidence"])
+        by_name = self.outliers(*self.EACH, "2|B||Thing 1|1|EA|10000|10000")
+        self.assertEqual([item["row"] for item in by_name], [6, 9])
+
+    def test_other_units_keep_a_finding_for_each_row(self):
+        self.assertEqual([item["row"] for item in self.outliers(*(line.replace("|EA|", "|M|") for line in self.EACH))], [6, 7, 8])
+
+    def test_lines_of_an_item_with_quantity_zero_are_named_at_the_item(self):
+        items = [ITEMS[0], "200|Curb|0|M|95|0"]
+        lines = [*LINES[:3], "200|B10|LAB2|Curb crew|0|HR|280|0", "200|B10|MAT2|Concrete|0|M3|200|0"]
+        finding, = found(items, lines)
+        self.assertEqual((finding["rule_id"], finding["sheet"], finding["row"]), ("R003", "Items", 3))
+        self.assertEqual(finding["evidence"], "0; so have the lines of this item at [('Lines', 5), ('Lines', 6)]")
+
+    def test_a_zero_line_of_an_item_with_a_quantity_keeps_its_finding(self):
+        lines = [*LINES[:4], "200|B10|MAT2|Concrete|0|M3|200|0"]
+        self.assertEqual(places(found(ITEMS, lines)), [("R019", "Items", 3), ("R003", "Lines", 6)][::-1])
+
+    def test_a_plus_sign_in_a_column_that_is_not_mapped(self):
+        def notes(text, column="Notes"):
+            row = {**rows(LINE, LINES[:1])[0], "Notes": "", column: text}
+            return [item["field"] for item in audit({"Rows": [row]}, {"Rows": LINE_MAP})["findings"] if item["rule_id"] == "R013"]
+
+        for text in ("+ night work", "+10% for rock", "+ 2 days", "+ rock (night) and 3 m"):
+            self.assertEqual(notes(text), [], text)
+            self.assertEqual(notes(text, "Description"), ["Description"], text)
+        for text in ("+A1*2", "+SUM(A1:A2)", "+cmd|' /C calc'!A0", "=1+1", "@SUM(A1)", "+Sheet2!B4", "+5*B2", "+'Other sheet'!B4"):
+            self.assertEqual(notes(text), ["Notes"], text)
+
+
+class ComparisonTests(unittest.TestCase):
+    PIPE = "100,A10,MAT1,Pipe,120,M,100,12000"
+    CREW = "100,A10,LAB1,Pipe crew,40,HR,300,12000"
+
+    def test_a_corrected_unit_is_a_change_of_the_same_line(self):
+        result = compare(estimate(self.PIPE, self.CREW), estimate(self.CREW, "100,A10,MAT1,Pipe,120,EA,100,12000"))
+        self.assertEqual(lines_of(result, "CHANGED"), [(2, 3, ["unit"])])
+        self.assertEqual((result["line_counts"]["ADDED"], result["line_counts"]["REMOVED"]), (0, 0))
+
+    def test_lines_that_only_the_unit_tells_apart_are_not_guessed(self):
+        result = compare(estimate(self.PIPE), estimate(self.PIPE.replace(",M,", ",EA,"), self.PIPE.replace(",M,", ",LF,")))
+        self.assertEqual((result["line_counts"]["ADDED"], result["line_counts"]["REMOVED"]), (2, 1))
+
+    def test_rows_named_in_the_evidence_may_shift(self):
+        lines = ["900,,,Bridge,0,LS,1,0", "900,Z,X,Deck,0,M3,1,0", *(f"1,A,C{n},Thing {n},1,EA,{rate},{rate}" for n, rate in enumerate((90, 100, 110, 120, 5000, 9000)))]
+        result = compare(estimate(*lines), estimate(self.PIPE, *lines))
+        self.assertEqual({item["rule_id"] for item in result["finding_changes"]}, {"R003", "R015"})
+        self.assertEqual({item["change_type"] for item in result["finding_changes"]}, {"UNCHANGED"})
+
+
+if __name__ == "__main__":
+    unittest.main()

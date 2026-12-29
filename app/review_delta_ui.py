@@ -71,7 +71,7 @@ def content_result(result: dict[str, Any]) -> str:
         remark = ", ".join(text for text, applies in (("order changed", item["moved"]), ("repeated line, paired by order", item["uncertain"])) if applies)
         line_rows.append(_cells(
             item["change_type"], _change(item, "sheet"), _change(item, "row"), line["bid_item"], line["activity"], line["resource_code"] or line["resource_type"],
-            line["description"], line["unit"], *(_change(item, field) for field in ("quantity", "rate", "amount")), remark or "—"))
+            line["description"], *(_change(item, field) for field in ("unit", "quantity", "rate", "amount")), remark or "—"))
     finding_rows = [
         _cells(item["change_type"], item["cause"], _change(item, "sheet"), _change(item, "row"), item["rule_id"], item["field"],
                ", ".join(item["evidence_fields_changed"]) or "—", ", ".join(item["review_fields_changed"]) or "—", _change(item, "status", "_review"))
@@ -97,7 +97,7 @@ def content_result(result: dict[str, Any]) -> str:
 <p><strong>Earlier:</strong> {html.escape(earlier['package_filename'])} — source {html.escape(earlier['source_filename'])}, {earlier['rows_reviewed']} lines<br>
 <strong>Later:</strong> {html.escape(later['package_filename'])} — source {html.escape(later['source_filename'])}, {later['rows_reviewed']} lines<br>
 <strong>Sheets compared:</strong> {html.escape(pairs)}</p>
-<div class='notice'><strong>Lines are matched by content.</strong> A line is the same if item, activity, resource, description and unit are the same; quantity, rate and amount are shown as changes. A line with another description or unit appears as removed and added. Findings and reference checks follow their line.</div>
+<div class='notice'><strong>Lines are matched by content.</strong> A line is the same if item, activity, resource, description and unit are the same; quantity, rate and amount are shown as changes, and so is the unit if only one line fits. A line with another description or code appears as removed and added. Findings and reference checks follow their line.</div>
 {skipped_note}{uncertain_note}
 <h3>Estimate lines</h3><p>Added {lc['ADDED']} | Removed {lc['REMOVED']} | Changed {lc['CHANGED']} | Unchanged {lc['UNCHANGED']} | Order changed {result['moved_lines']}</p>
 {_table(("Change", "Sheet", "Row", "Item", "Activity", "Resource", "Description", "Unit", "Quantity", "Rate", "Amount", "Remark"), line_rows, "No changed lines.")}

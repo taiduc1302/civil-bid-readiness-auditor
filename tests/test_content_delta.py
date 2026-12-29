@@ -80,8 +80,8 @@ class LineTests(unittest.TestCase):
             estimate('100,a10,mat1,"  PIPE ","1,000.00",metre,0.30000000000000004,$300.00'))
         self.counts(result, UNCHANGED=1)
 
-    def test_another_unit_or_description_is_another_line(self):
-        for other in ("100,A10,MAT1,Pipe,120,EA,100,12000", "100,A10,MAT1,Pipe 300 mm,120,M,100,12000"):
+    def test_another_code_or_description_is_another_line(self):
+        for other in ("100,A10,MAT9,Pipe,120,M,100,12000", "100,A10,MAT1,Pipe 300 mm,120,M,100,12000"):
             with self.subTest(other=other):
                 result = compare(estimate(PIPE, CREW), estimate(other, CREW))
                 self.counts(result, UNCHANGED=1, ADDED=1, REMOVED=1)

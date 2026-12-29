@@ -116,6 +116,7 @@ RULE_SEVERITY = {
     "R001": "Critical", "R002": "High", "R003": "High", "R004": "High", "R005": "High", "R006": "High",
     "R007": "Medium", "R008": "Medium", "R009": "High", "R010": "High", "R011": "High", "R012": "High",
     "R013": "Low", "R014": "Medium", "R015": "Medium", "R016": "High", "R017": "High",
+    "R018": "High", "R019": "High",
 }
 SEVERITY_WEIGHT = {"Critical": 20, "High": 10, "Medium": 5, "Low": 2}
 NS_MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
