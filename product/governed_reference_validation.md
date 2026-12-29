@@ -19,7 +19,7 @@ An entry that stands for "no code" is treated like a blank, for the Activity as 
 
 - The reference snapshot must be explicitly supplied/approved for the review context.
 - Project-specific approved reference data overrides generic fallback data.
-- Duplicate normalized codes make the reference invalid and are rejected.
+- An activity code may repeat, as in a list by item, if every row gives the same unit after spelling normalization. `MH` and `HR` are different units. A repeated activity code with another unit or without one, and any repeated resource code, makes the reference invalid and is rejected.
 - Matching is exact after case/whitespace normalization; there is no fuzzy code guessing.
 - The validator never invents a replacement code.
 - The validator never updates estimate rows.

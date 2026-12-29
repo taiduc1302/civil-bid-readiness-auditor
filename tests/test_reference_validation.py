@@ -56,6 +56,21 @@ class GovernedReferenceValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate reference code: eq-1. Keep one row for each code"):
             build_reference_index(rows, "resource_code")
 
+    def test_a_repeated_activity_code_is_accepted_if_its_unit_is_the_same(self):
+        data = b"item,activity_code,description,unit\n100,EXC,Excavate trench,M3\n200,exc,Excavate pond,cu m\n200,CURB,Curb,M\n"
+        index = build_reference_index(parse_reference_csv(data, "activity_code"), "activity_code")
+        self.assertEqual({code: entry["unit"] for code, entry in index.items()}, {"exc": "M3", "curb": "M"})
+        self.assertEqual([validate_code("EXC", unit, index)["status"] for unit in ("m3", "BCY")], ["MATCH", "UNIT_MISMATCH"])
+
+    def test_a_repeated_activity_code_with_another_or_no_unit_is_rejected(self):
+        for first, second in (("MH", "HR"), ("BCY", "LCY"), ("M", ""), ("", "M"), ("", "")):
+            with self.subTest(first=first, second=second), self.assertRaisesRegex(ValueError, "Duplicate reference code: lay. Rows of one activity code need the same unit"):
+                build_reference_index([{"activity_code": "LAY", "unit": first}, {"activity_code": "lay", "unit": second}], "activity_code")
+
+    def test_man_hours_and_hours_stay_different(self):
+        index = build_reference_index([{"resource_code": "LAB", "unit": "MH"}], "resource_code")
+        self.assertEqual([validate_code("LAB", unit, index)["status"] for unit in ("MH", "HR", "hours")], ["MATCH", "UNIT_MISMATCH", "UNIT_MISMATCH"])
+
     def test_empty_reference_index_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "no nonblank resource_code"):
             build_reference_index([{"resource_code": "", "unit": "HR"}], "resource_code")

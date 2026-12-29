@@ -104,7 +104,12 @@ def build_reference_index(rows: Iterable[dict[str, Any]], code_field: str, unit_
             continue
         key = normalize_name(raw_code)
         if key in index:
-            raise ValueError(f"Duplicate reference code: {raw_code}. Keep one row for each code.")
+            unit = normalize_unit(_text(row.get(unit_field)))
+            # An activity stands under several items; only the unit is read from the list, so equal rows say the same.
+            if code_field == "activity_code" and unit and unit == normalize_unit(index[key]["unit"]):
+                continue
+            rule = "Rows of one activity code need the same unit" if code_field == "activity_code" else "Keep one row for each code"
+            raise ValueError(f"Duplicate reference code: {raw_code}. {rule}.")
         index[key] = {
             "code": raw_code,
             "description": str(row.get("description", "") or "").strip(),
